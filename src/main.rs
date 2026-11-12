@@ -254,8 +254,9 @@ async fn mail_pick_files() -> Value {
 }
 
 // ------------------------------------------------------------ Outlook intégré
+// asynchrone : add_child attend le fil principal (une commande synchrone y tourne déjà -> blocage)
 #[tauri::command]
-fn owa_show(app: AppHandle, url: String, x: f64, y: f64, w: f64, h: f64) -> Value {
+async fn owa_show(app: AppHandle, url: String, x: f64, y: f64, w: f64, h: f64) -> Value {
     safe(owa::show(&app, &url, x, y, w, h))
 }
 #[tauri::command]
