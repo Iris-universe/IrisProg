@@ -540,7 +540,7 @@
  },
  {
   "name": "get_timetable",
-  "description": "Timetable (grille horaire) de l'édition en cours : versions, jours, scènes, et pour chaque scène les passages (heure de début/fin, artiste ou pause), conflits et artistes confirmés pas encore placés.",
+  "description": "Timetable de l'édition en cours : versions, jours (day_id), scènes (stage_id, budget_chf, cachets_places_chf) et pour chaque scène les blocs (slot_id, début/fin, type artiste/pause/bloc, artiste ou « artiste à définir », nom_du_bloc = l'emplacement prévu, ex. « Tête d'affiche, Rock », pistes = artistes envisagés pour ce créneau), conflits, confirmés pas encore placés. À appeler avant toute modification pour avoir les slot_id.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -549,6 +549,338 @@
     }
    },
    "required": []
+  }
+ },
+ {
+  "name": "place_artist",
+  "description": "Retient un artiste pour un bloc (c'est lui qui joue ; remplace celui qui était retenu, les pistes restent). L'emplacement ne bouge pas.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    },
+    "artist": {
+     "type": "string",
+     "description": "id ou nom de l'artiste"
+    }
+   },
+   "required": [
+    "slot_id",
+    "artist"
+   ]
+  }
+ },
+ {
+  "name": "swap_artists",
+  "description": "Échange les artistes de deux blocs (si un bloc est vide, l’artiste est simplement déplacé).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_a": {
+     "type": "string"
+    },
+    "slot_b": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "slot_a",
+    "slot_b"
+   ]
+  }
+ },
+ {
+  "name": "clear_slot",
+  "description": "Retire l'artiste d'un bloc ; l'emplacement reste (« artiste à définir »).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "slot_id"
+   ]
+  }
+ },
+ {
+  "name": "rename_slot",
+  "description": "Change le nom d'un emplacement (ex. « Tête d'affiche, Rock », « Hardtek ») ; affiché quand le bloc est vide.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "slot_id",
+    "label"
+   ]
+  }
+ },
+ {
+  "name": "add_slot",
+  "description": "Crée un bloc sur la grille. kind : artist (emplacement artiste, vide ou avec artist), break (changement de plateau / pause), free (bloc libre : ouverture des portes…).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "day": {
+     "type": "string",
+     "description": "day_id ou nom du jour"
+    },
+    "stage": {
+     "type": "string",
+     "description": "stage_id ou nom de la scène"
+    },
+    "start": {
+     "type": "string",
+     "description": "HH:MM (après minuit = nuit du même jour)"
+    },
+    "duration_min": {
+     "type": "number"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "artist",
+      "break",
+      "free"
+     ]
+    },
+    "artist": {
+     "type": "string",
+     "description": "id ou nom (optionnel)"
+    },
+    "label": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "day",
+    "stage",
+    "start"
+   ]
+  }
+ },
+ {
+  "name": "update_slot",
+  "description": "Déplace ou modifie un bloc (jour, scène, heure de début, durée, note, type) ; seuls les champs donnés changent.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    },
+    "day": {
+     "type": "string"
+    },
+    "stage": {
+     "type": "string"
+    },
+    "start": {
+     "type": "string",
+     "description": "HH:MM"
+    },
+    "duration_min": {
+     "type": "number"
+    },
+    "note": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "artist",
+      "break",
+      "free"
+     ]
+    }
+   },
+   "required": [
+    "slot_id"
+   ]
+  }
+ },
+ {
+  "name": "remove_slot",
+  "description": "Supprime un bloc de la grille (emplacement compris).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "slot_id"
+   ]
+  }
+ },
+ {
+  "name": "pack_stage",
+  "description": "Enchaîne les passages d'une scène (ou de toutes si stage absent) pour un jour, avec les changements de plateau par défaut.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "day": {
+     "type": "string"
+    },
+    "stage": {
+     "type": "string"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "configure_timetable",
+  "description": "Réglages de la version active : nom, durée de set par défaut, changement de plateau, scènes [{id?, name, budget}] et jours [{id?, label, date YYYY-MM-DD, start HH:MM, end HH:MM}]. Une liste donnée REMPLACE l'actuelle : reprends les id existants (get_timetable) pour garder leurs blocs ; une scène ou un jour absent est supprimé avec ses blocs.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "set_duration_min": {
+     "type": "number"
+    },
+    "changeover_min": {
+     "type": "number"
+    },
+    "stages": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "budget": {
+        "type": "number",
+        "description": "CHF"
+       }
+      }
+     }
+    },
+    "days": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       },
+       "date": {
+        "type": "string"
+       },
+       "start": {
+        "type": "string"
+       },
+       "end": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "timetable_version",
+  "description": "Versions de la timetable : select (afficher une version), duplicate (copie de la version active pour tester une variante), new (nouvelle version vide, mêmes jours et scènes).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "select",
+      "duplicate",
+      "new"
+     ]
+    },
+    "version": {
+     "type": "string",
+     "description": "id ou nom (pour select)"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "name": "show_timetable",
+  "description": "Affiche la timetable à l'écran (sur un jour donné).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "day": {
+     "type": "string"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "add_candidates",
+  "description": "Ajoute des artistes aux PISTES d'un bloc : plusieurs artistes envisagés pour ce créneau, l'utilisateur en retiendra un plus tard (place_artist). C'est le bon outil pour « propose des artistes pour ce créneau ».",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    },
+    "artists": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "ids ou noms"
+    }
+   },
+   "required": [
+    "slot_id",
+    "artists"
+   ]
+  }
+ },
+ {
+  "name": "remove_candidate",
+  "description": "Retire un artiste des pistes d'un bloc.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "slot_id": {
+     "type": "string"
+    },
+    "artist": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "slot_id",
+    "artist"
+   ]
   }
  }
 ]

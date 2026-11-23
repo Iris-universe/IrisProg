@@ -2,10 +2,17 @@
 // Données : S.data.timetables = [{ id, name, edition, days:[{ id, label, date, start:'18:00', end:'03:00' }], stages:[{ id, name }],
 //   setDur, changeover, slots:[{ id, dayId, stageId, start, dur, kind:'artist'|'break'|'free', artistId, label, note, auto }] }]
 // start = minutes depuis minuit du jour (peut dépasser 1440 après minuit). S.data.ttActive = version affichée.
+// Bloc artiste : kind 'artist' ; artistId vide = « Artiste à définir » (label = nom du bloc, ex. « Tête d'affiche »).
+// On change l'artiste d'un bloc en lâchant un artiste de la liste dessus, ou depuis la fenêtre du bloc (clic).
+// Pistes : slot.cands = [artistId…] = artistes envisagés pour ce créneau ; slot.artistId = celui qu'on retient (ou rien).
+// Glisser un artiste de la liste sur un bloc l'ajoute aux pistes (toast « Retenir ») ; la fenêtre du bloc permet de choisir.
+// Deux modes : normal (S.tt.edit faux) = emplacements FIXES, on ne déplace que les artistes (glisser un artiste sur un
+// bloc = ajouté aux pistes de ce bloc, jamais d'échange ; vers la liste = bloc vidé) ; « Modifier les emplacements »
+// (S.tt.edit) = poser / déplacer / redimensionner / supprimer les blocs.
 (function () {
   const ZOOMS = [0.9, 1.2, 1.6, 2.2, 3];
   const SNAP = 5;
-  S.tt = { day: '', zoom: 1.6, src: 'prop', q: '' };
+  S.tt = { day: '', zoom: 1.6, src: 'prop', q: '', edit: false };
 
   const toMin = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
   const hm = (m) => { m = ((Math.round(m) % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
@@ -37,20 +44,36 @@
     if (!t.days.some((d) => d.id === S.tt.day)) S.tt.day = t.days[0] ? t.days[0].id : '';
     return t;
   }
-  // créneaux valides (un artiste supprimé de la base disparaît de la grille)
-  const live = (t) => t.slots.filter((s) => s.kind !== 'artist' || byId(s.artistId));
-  function placedMap(t) { const m = {}; live(t).forEach((s) => { if (s.kind === 'artist') (m[s.artistId] = m[s.artistId] || []).push(s); }); return m; }
+  // tous les créneaux restent (un artiste supprimé de la base laisse un bloc vide)
+  const live = (t) => t.slots;
+  const artOf = (s) => (s.kind === 'artist' && s.artistId ? byId(s.artistId) : null);
+  const EMPTY = 'Artiste à définir';
+  const candsOf = (x) => (x.cands || []).map(byId).filter(Boolean);
+  const pistesTxt = (n) => `${n} piste${n > 1 ? 's' : ''}`;
+  function placedMap(t) { const m = {}; live(t).forEach((s) => { if (artOf(s)) (m[s.artistId] = m[s.artistId] || []).push(s); }); return m; }
   function conflicts(t, dayId) {
     const bad = new Set(), L = live(t).filter((s) => s.dayId === dayId);
     const chk = (arr) => { arr.sort((a, b) => a.start - b.start); for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length && arr[j].start < arr[i].start + arr[i].dur; j++) { bad.add(arr[i].id); bad.add(arr[j].id); } };
     t.stages.forEach((st) => chk(L.filter((s) => s.stageId === st.id)));
-    const byA = {}; L.filter((s) => s.kind === 'artist').forEach((s) => (byA[s.artistId] = byA[s.artistId] || []).push(s));
+    const byA = {}; L.filter((s) => artOf(s)).forEach((s) => (byA[s.artistId] = byA[s.artistId] || []).push(s));
     Object.values(byA).forEach((arr) => arr.length > 1 && chk(arr));
     return bad;
   }
   const dayOf = (t, id) => t.days.find((d) => d.id === id);
+  // budget d'une scène : cachets (CHF) des artistes placés sur cette scène, tous jours confondus
+  function stageBudget(t, st) {
+    const L = live(t).filter((x) => x.stageId === st.id && artOf(x));
+    const fees = L.map((x) => feeCHF(artOf(x)));
+    return { used: fees.reduce((s, v) => s + (v || 0), 0), unknown: fees.filter((v) => v == null).length, budget: Number(st.budget) || 0, empty: live(t).filter((x) => x.stageId === st.id && x.kind === 'artist' && !artOf(x)).length };
+  }
+  const budgetHtml = (b) => {
+    if (!b.budget && !b.used) return '';
+    const pct = b.budget ? Math.min(100, (b.used / b.budget) * 100) : 0, over = b.budget && b.used > b.budget;
+    return `<div class="tt-bud ${over ? 'over' : ''}" title="Cachets des artistes placés sur cette scène${b.unknown ? ` · ${b.unknown} sans cachet renseigné` : ''}${b.empty ? ` · ${b.empty} bloc${b.empty > 1 ? 's' : ''} encore vide${b.empty > 1 ? 's' : ''}` : ''}">
+      <span class="num"><b>${nf.format(Math.round(b.used))}</b>${b.budget ? ` / ${nf.format(b.budget)}` : ''} CHF</span>${b.budget ? `<span class="bar"><i style="width:${pct}%"></i></span><span class="num rest">${over ? `+${nf.format(Math.round(b.used - b.budget))}` : `reste ${nf.format(Math.round(b.budget - b.used))}`}</span>` : ''}${b.unknown ? `<span class="unk">${b.unknown} ?</span>` : ''}</div>`;
+  };
   const stageOf = (t, id) => t.stages.find((s) => s.id === id);
-  const slotLabel = (s) => (s.kind === 'artist' ? (byId(s.artistId) || {}).name : s.label || (s.kind === 'break' ? 'Changement de plateau' : 'Bloc'));
+  const slotLabel = (s) => (artOf(s) ? artOf(s).name : s.kind === 'artist' ? s.label || EMPTY : s.label || (s.kind === 'break' ? 'Changement de plateau' : 'Bloc'));
 
   // ---------- vue ----------
   function view() {
@@ -70,19 +93,50 @@
     const stats = `<div class="tt-stats">
       <span class="tag">${ic('users')}<b>${nArt}</b> artiste${nArt > 1 ? 's' : ''} placé${nArt > 1 ? 's' : ''}</span>
       ${conf.length ? `<span class="tag ${confTodo ? 'warn' : 'good'}" ${confTodo ? 'data-act="tt-src" data-src="todo" style="cursor:pointer"' : ''}>${ic(confTodo ? 'flag' : 'check')}${confTodo ? `<b>${confTodo}</b> confirmé${confTodo > 1 ? 's' : ''} pas encore placé${confTodo > 1 ? 's' : ''}` : 'Tous les confirmés sont placés'}</span>` : ''}
-      ${fees ? `<span class="tag">${ic('money')}Cachets placés ≈ <b>${money(fees)}</b>${st.budget ? ` / ${money(st.budget)}` : ''}</span>` : ''}
+      ${(() => { const bt = t.stages.reduce((x, sg) => x + (Number(sg.budget) || 0), 0), b = bt || st.budget; return fees || b ? `<span class="tag ${b && fees > b ? 'bad' : ''}">${ic('money')}Cachets placés <b>${money(fees) || '0 CHF'}</b>${b ? ` / ${money(b)}` : ''}</span>` : ''; })()}
       ${nBad ? `<span class="tag bad">${ic('spam')}<b>${nBad}</b> créneau${nBad > 1 ? 'x' : ''} en conflit</span>` : ''}
     </div>`;
-    const days = `<div class="seg tt-days">${t.days.map((d) => { const n = live(t).filter((s) => s.dayId === d.id && s.kind === 'artist').length; return `<button class="${d.id === S.tt.day ? 'on' : ''}" data-act="tt-day" data-id="${d.id}">${esc(d.label)}${n ? `<span class="n">${n}</span>` : ''}</button>`; }).join('')}</div>`;
+    const days = `<div class="seg tt-days">${t.days.map((d) => { const n = live(t).filter((s) => s.dayId === d.id && artOf(s)).length; return `<button class="${d.id === S.tt.day ? 'on' : ''}" data-act="tt-day" data-id="${d.id}">${esc(d.label)}${n ? `<span class="n">${n}</span>` : ''}</button>`; }).join('')}</div>`;
     const tools = `<div class="tt-tools"><span class="muted">${day ? `${hm(range(day)[0])} → ${hm(range(day)[1])}` : ''}</span>
-      <button class="btn sm" data-act="tt-pack-all" title="Recale les passages de chaque scène les uns après les autres, avec un changement de plateau de ${t.changeover} min entre deux artistes">${ic('list')}Enchaîner tout (${t.changeover} min de changement)</button>
+      <button class="btn sm ${S.tt.edit ? 'primary' : ''}" data-act="tt-edit" title="Poser, déplacer, redimensionner ou supprimer les emplacements. Désactivé : les emplacements sont fixes, tu ne bouges que les artistes.">${ic(S.tt.edit ? 'check' : 'edit')}${S.tt.edit ? 'Terminer les emplacements' : 'Modifier les emplacements'}</button>
+      ${S.tt.edit ? `<button class="btn sm" data-act="tt-pack-all" title="Recale les passages de chaque scène les uns après les autres, avec un changement de plateau de ${t.changeover} min entre deux artistes">${ic('list')}Enchaîner tout (${t.changeover} min de changement)</button>` : ''}
       <span class="seg"><button data-act="tt-zoom" data-d="-1" title="Dézoomer">${ic('minus')}</button><button data-act="tt-zoom" data-d="1" title="Zoomer">${ic('plus')}</button></span></div>`;
-    return `<div class="tt-page">
-      ${head('Timetable', `${esc(edition())} · glisse les artistes et les pauses sur la grille, tire le bas d'un bloc pour changer sa durée`, right)}
+    trackUndo(t);
+    requestAnimationFrame(balanceArts);
+    return `<div class="tt-page ${S.tt.edit ? 'edit' : 'fixed'}">
+      ${head('Timetable', `${esc(edition())} · ${S.tt.edit ? 'mode emplacements : pose les blocs depuis la gauche, glisse-les pour les déplacer, tire le bas pour changer la durée' : 'emplacements fixes : glisse des artistes sur un bloc pour les mettre en pistes, clique sur le bloc pour en retenir un · Ctrl+Z annule'}`, right)}
       <div class="tt-bar">${days}${stats}<span class="sp"></span>${tools}</div>
       <div class="tt-main">${side(t, placed)}${day ? grid(t, day) : `<div class="card empty">${ic('calendar')}<h3>Aucun jour</h3><p>Ajoute un jour dans les réglages.</p><button class="btn" data-act="tt-config">${ic('gear')}Réglages</button></div>`}</div>
     </div>`;
   }
+
+  const UNDO = []; let prevTT = null;
+  function trackUndo(t) {
+    const j = JSON.stringify(t);
+    if (prevTT && prevTT.id === t.id && prevTT.j !== j) { UNDO.push(prevTT); if (UNDO.length > 60) UNDO.shift(); }
+    prevTT = { id: t.id, j };
+  }
+  function undoTT() {
+    const u = UNDO.pop(); if (!u) return;
+    const t = all().find((x) => x.id === u.id); if (!t) return;
+    const o = JSON.parse(u.j); Object.keys(t).forEach((k) => delete t[k]); Object.assign(t, o);
+    prevTT = { id: t.id, j: u.j }; S.data.ttActive = t.id; save(); render();
+  }
+  document.addEventListener('keydown', (e) => {
+    if (S.view !== 'timetable' || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return;
+    if ($('#modal-root').children.length || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    e.preventDefault(); undoTT();
+  });
+  // répartit les artistes d'un bloc en rangées équilibrées (8 → 4 + 4 plutôt que 7 + 1), selon la largeur réelle
+  function balanceArts() {
+    $$('.tt-arts').forEach((g) => {
+      const n = g.children.length, w = g.clientWidth; if (!n || !w) return;
+      const fit = Math.max(1, Math.floor((w + 3) / 65));
+      const rows = Math.ceil(n / Math.min(n, fit)), cols = Math.ceil(n / rows);
+      g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    });
+  }
+  window.addEventListener('resize', () => S.view === 'timetable' && balanceArts());
 
   function side(t, placed) {
     const q = norm(S.tt.q);
@@ -93,20 +147,22 @@
     const item = (a) => {
       const pl = placed[a.id] || [];
       const where = pl.map((s) => `${(dayOf(t, s.dayId) || {}).label || ''} ${hm(s.start)}`).join(' · ');
+      const pi = pl.length ? [] : live(t).filter((x) => (x.cands || []).includes(a.id));
       return `<div class="tt-item ${pl.length ? 'placed' : ''} ${stOf(a) === 'refuse' ? 'off' : ''}" data-ttnew="artist" data-id="${a.id}" title="Glisse sur la grille · clic = ouvrir la fiche (écouter)">
-        ${avatar(a, 'sm')}<div class="tx"><b>${esc(a.name)}</b><span>${pl.length ? `${ic('clock')}${esc(where)}` : esc([a.styles.slice(0, 2).join(', '), feeText(a)].filter(Boolean).join(' · ') || '—')}</span></div>
+        ${avatar(a, 'sm')}<div class="tx"><b>${esc(a.name)}</b><span>${pl.length ? `${ic('clock')}${esc(where)}` : pi.length ? `<i class="pi">piste · ${esc(pi.map((x) => `${(dayOf(t, x.dayId) || {}).label || ''} ${hm(x.start)}`).join(' · '))}</i>` : esc([a.styles.slice(0, 2).join(', '), feeText(a)].filter(Boolean).join(' · ') || '—')}</span></div>
         ${stOf(a) ? `<span class="pill st-${stOf(a)} mini" title="${esc(STATUS_L[stOf(a)])}"></span>` : ''}</div>`;
     };
     return `<aside class="tt-side">
-      <div class="tt-pal"><div class="lbl">Blocs</div>
+      ${S.tt.edit ? `<div class="tt-pal"><div class="lbl">Blocs</div>
+        <div class="tt-item slot" data-ttnew="artist" data-id="" data-label="" title="Réserve un passage ; tu choisis (ou changes) l'artiste plus tard">${ic('user')}<div class="tx"><b>Bloc artiste</b><span>vide, artiste à choisir · ${t.setDur} min</span></div></div>
         <div class="tt-item brk" data-ttnew="break" data-dur="${t.changeover}" data-label="Changement de plateau">${ic('refresh')}<div class="tx"><b>Changement de plateau</b><span>${t.changeover} min</span></div></div>
         <div class="tt-item brk" data-ttnew="break" data-dur="30" data-label="Pause">${ic('clock')}<div class="tx"><b>Pause</b><span>30 min</span></div></div>
         <div class="tt-item free" data-ttnew="free" data-dur="30" data-label="Bloc libre">${ic('edit')}<div class="tx"><b>Bloc libre</b><span>ouverture des portes, discours…</span></div></div>
-      </div>
+      </div>` : ''}
       <div class="tt-src"><div class="seg">${[['prop', 'Proposés'], ['todo', 'Pas placés'], ['all', 'Toute la base']].map(([k, l]) => `<button class="${S.tt.src === k ? 'on' : ''}" data-act="tt-src" data-src="${k}">${l}</button>`).join('')}</div>
         <div class="search">${ic('search')}<input id="tt-q" placeholder="Chercher un artiste…" value="${esc(S.tt.q)}" data-input="tt-q"></div></div>
       <div class="tt-list" data-keep-scroll="tt-list">${L.map(item).join('') || `<p class="muted" style="padding:10px;margin:0">${S.tt.src === 'prop' && !proposedArtists().length ? 'Aucun artiste proposé. Passe sur « Toute la base » ou ajoute des propositions.' : 'Aucun artiste.'}</p>`}${more ? '<p class="muted" style="padding:8px;margin:0;font-size:12px">… affine la recherche pour voir les autres</p>' : ''}</div>
-      <div class="tt-hint">Glisse un bloc de la grille ici pour le retirer.</div>
+      <div class="tt-hint">${S.tt.edit ? 'Glisse un bloc de la grille ici pour le supprimer.' : 'Glisse un artiste de la grille ici pour vider son emplacement.'}</div>
     </aside>`;
   }
 
@@ -120,7 +176,7 @@
     const headCol = (st) => {
       const l = L.filter((x) => x.stageId === st.id).sort((a, b) => a.start - b.start);
       const n = l.filter((x) => x.kind === 'artist').length, last = l.reduce((m, x) => Math.max(m, x.start + x.dur), 0);
-      return `<div class="tt-sh"><b>${esc(st.name)}</b><span class="muted">${n} set${n > 1 ? 's' : ''}${last ? ` · fin ${hm(last)}` : ''}</span><span class="sp"></span>${l.length ? `<button class="btn sm ghost icon" data-act="tt-pack" data-stage="${st.id}" title="Enchaîner les passages de cette scène (changements de plateau de ${t.changeover} min)">${ic('list')}</button>` : ''}</div>`;
+      return `<div class="tt-sh"><div class="tt-sh1"><b>${esc(st.name)}</b><span class="muted">${n} set${n > 1 ? 's' : ''}${last ? ` · fin ${hm(last)}` : ''}</span></div>${budgetHtml(stageBudget(t, st))}<span class="sp"></span>${l.length ? `<button class="btn sm ghost icon" data-act="tt-pack" data-stage="${st.id}" title="Enchaîner les passages de cette scène (changements de plateau de ${t.changeover} min)">${ic('list')}</button>` : ''}</div>`;
     };
     return `<div class="tt-scroll" data-keep-scroll="tt-grid">
       <div class="tt-head" style="grid-template-columns:${cols}"><div></div>${t.stages.map(headCol).join('')}</div>
@@ -131,21 +187,33 @@
   }
 
   function blk(x, s, ppm, bad) {
-    const a = x.kind === 'artist' ? byId(x.artistId) : null;
+    const a = artOf(x);
     const top = (x.start - s) * ppm, h = Math.max(8, x.dur * ppm - 2);
     const time = `${hm(x.start)}–${hm(x.start + x.dur)}`;
     const size = h < 30 ? 'xs' : h < 56 ? 'sm' : '';
     const color = a ? `--c:${styleColor(a.styles[0] || a.name)}` : '';
     const title = `${slotLabel(x)} · ${time} (${durTxt(x.dur)})${bad.has(x.id) ? ' · CONFLIT : chevauche un autre créneau' : ''}${x.note ? ' · ' + x.note : ''}`;
+    const C = x.kind === 'artist' ? candsOf(x) : [], others = C.filter((c) => !a || c.id !== a.id);
+    // plusieurs artistes (retenu + pistes) : tous affichés, chaque ligne se partage la hauteur du bloc
+    if (x.kind === 'artist' && others.length) {
+      const L = a ? [a, ...others] : others, n = L.length;
+      const headH = h >= 44 ? 18 : 0;
+      const rows = L.map((c) => `<div class="tt-a ${a && c.id === a.id ? 'on' : ''}" data-art="${c.id}" title="${esc(c.name)}${a && c.id === a.id ? ' (retenu)' : ' (piste)'} · ${esc([c.styles.slice(0, 2).join(', '), feeText(c)].filter(Boolean).join(' · '))}" style="--c:${styleColor(c.styles[0] || c.name)}"><span class="av" style='background:${bgOf(c)}'>${c.photo ? '' : esc(initials(c.name))}</span><span class="nm">${a && c.id === a.id ? ic('check') : ''}${esc(c.name)}</span><span class="st">${esc([c.styles[0], feeText(c)].filter(Boolean).join(' · '))}</span></div>`).join('');
+      return `<div class="tt-blk artist multi ${a ? '' : 'has-pistes'} ${bad.has(x.id) ? 'bad' : ''}" data-slot="${x.id}" style="top:${top}px;height:${h}px" title="${esc(title)}">
+        ${headH ? `<div class="tt-bh"><b>${esc(x.label || (a ? '' : EMPTY))}</b><span class="tm">${time}</span><span class="n">${a ? 'retenu + ' + pistesTxt(others.length) : pistesTxt(n)}</span></div>` : ''}
+        <div class="tt-arts" style="--n:${n}">${rows}</div><div class="rz"></div></div>`;
+    }
     const inner = a
-      ? `${size ? '' : avatar(a, 'sm')}<div class="tx"><b>${esc(a.name)}</b><span class="tm">${time} · ${durTxt(x.dur)}</span>${size ? '' : `<span>${esc([a.styles.slice(0, 2).join(', '), stOf(a) ? STATUS_L[stOf(a)] : 'pas proposé'].filter(Boolean).join(' · '))}</span>`}</div>`
-      : `<div class="tx"><b>${esc(x.label || (x.kind === 'break' ? 'Changement de plateau' : 'Bloc'))}</b><span class="tm">${time} · ${durTxt(x.dur)}</span></div>`;
-    return `<div class="tt-blk ${x.kind} ${size} ${bad.has(x.id) ? 'bad' : ''} ${a && stOf(a) !== 'confirme' ? 'tent' : ''}" data-slot="${x.id}" style="top:${top}px;height:${h}px;${color}" title="${esc(title)}">${inner}<div class="rz"></div></div>`;
+      ? `${size ? '' : avatar(a, 'sm')}<div class="tx"><b>${esc(a.name)}${others.length ? ` <span class="tt-np" title="${esc(others.map((c) => c.name).join(', '))}">+${pistesTxt(others.length)}</span>` : ''}</b><span class="tm">${time} · ${durTxt(x.dur)}</span>${size ? '' : `<span>${esc([a.styles.slice(0, 2).join(', '), stOf(a) ? STATUS_L[stOf(a)] : 'pas proposé'].filter(Boolean).join(' · '))}</span>`}</div>`
+      : x.kind === 'artist'
+        ? `<div class="tx"><b>${esc(x.label || EMPTY)}${size && C.length ? ` <span class="tt-np">${pistesTxt(C.length)}</span>` : ''}</b><span class="tm">${time} · ${durTxt(x.dur)}</span>${size ? '' : C.length ? `<span class="tt-pl" title="${esc(C.map((c) => c.name).join(', '))}">${stack(C)}${esc(C.length <= 2 ? C.map((c) => c.name).join(' · ') : pistesTxt(C.length) + ' : ' + C.map((c) => c.name).join(', '))}</span>` : `<span>glisse des artistes ici (pistes)</span>`}</div>`
+        : `<div class="tx"><b>${esc(x.label || (x.kind === 'break' ? 'Changement de plateau' : 'Bloc'))}</b><span class="tm">${time} · ${durTxt(x.dur)}</span></div>`;
+    return `<div class="tt-blk ${x.kind} ${x.kind === 'artist' && !a ? 'empty' : ''} ${!a && C.length ? 'has-pistes' : ''} ${size} ${bad.has(x.id) ? 'bad' : ''} ${a && stOf(a) !== 'confirme' ? 'tent' : ''}" data-slot="${x.id}" style="top:${top}px;height:${h}px;${color}" title="${esc(title)}">${inner}<div class="rz"></div></div>`;
   }
 
   // ---------- glisser-déposer (souris) ----------
   let D = null;
-  const cleanup = (d) => { if (!d) return; d.ghost && d.ghost.remove(); d.prev && d.prev.remove(); d.el && d.el.classList.remove('dragging'); document.body.classList.remove('tt-dragging'); $$('.tt-side.drop').forEach((x) => x.classList.remove('drop')); };
+  const cleanup = (d) => { if (!d) return; $$('.tt-blk.swap').forEach((x) => x.classList.remove('swap')); d.ghost && d.ghost.remove(); d.prev && d.prev.remove(); d.el && d.el.classList.remove('dragging'); document.body.classList.remove('tt-dragging'); $$('.tt-side.drop').forEach((x) => x.classList.remove('drop')); };
   document.addEventListener('pointerdown', (e) => {
     if (S.view !== 'timetable' || e.button !== 0) return;
     const rz = e.target.closest('.tt-blk .rz'), b = e.target.closest('.tt-blk'), n = e.target.closest('[data-ttnew]');
@@ -153,8 +221,11 @@
     const t = cur();
     if (b) {
       const sl = t.slots.find((x) => x.id === b.dataset.slot); if (!sl) return;
-      D = rz ? { mode: 'resize', sl, el: b, dur: sl.dur } : { mode: 'move', sl, el: b, dur: sl.dur, grab: (e.clientY - b.getBoundingClientRect().top) / S.tt.zoom };
+      const ta = e.target.closest('.tt-a'), aid = ta ? ta.dataset.art : sl.artistId;
+      if (!S.tt.edit) D = aid && byId(aid) ? { mode: 'artist', sl, el: ta || b, aid } : { mode: 'click', sl, el: b };
+      else D = rz ? { mode: 'resize', sl, el: b, dur: sl.dur } : { mode: 'move', sl, el: b, dur: sl.dur, grab: (e.clientY - b.getBoundingClientRect().top) / S.tt.zoom };
     } else {
+      if (!S.tt.edit && n.dataset.ttnew !== 'artist') return;
       const kind = n.dataset.ttnew, dur = kind === 'artist' ? t.setDur : Number(n.dataset.dur) || t.changeover;
       D = { mode: 'new', kind, id: n.dataset.id, label: n.dataset.label || '', dur, grab: Math.min(10, dur / 3), el: n };
     }
@@ -166,12 +237,13 @@
     const d = D, t = d.t, day = dayOf(t, S.tt.day); if (!day) return;
     if (!d.moved) {
       if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+      if (d.mode === 'click') return;
       d.moved = true; document.body.classList.add('tt-dragging');
       if (d.mode !== 'resize') {
         d.ghost = document.createElement('div'); d.ghost.className = 'tt-ghost';
-        d.ghost.textContent = d.mode === 'move' ? slotLabel(d.sl) : d.kind === 'artist' ? (byId(d.id) || {}).name : d.label;
+        d.ghost.textContent = d.mode === 'artist' ? (byId(d.aid) || {}).name : d.mode === 'move' ? slotLabel(d.sl) : d.kind === 'artist' ? (d.id ? (byId(d.id) || {}).name : EMPTY) : d.label;
         document.body.appendChild(d.ghost);
-        if (d.mode === 'move') d.el.classList.add('dragging');
+        if (d.mode === 'move' || d.mode === 'artist') d.el.classList.add('dragging');
         d.prev = document.createElement('div'); d.prev.className = 'tt-prev';
       }
     }
@@ -189,10 +261,14 @@
     d.ghost.style.left = e.clientX + 14 + 'px'; d.ghost.style.top = e.clientY + 10 + 'px';
     const under = document.elementFromPoint(e.clientX, e.clientY);
     const col = under && under.closest('.tt-col');
-    const onSide = d.mode === 'move' && under && under.closest('.tt-side');
+    const onSide = (d.mode === 'move' || d.mode === 'artist') && under && under.closest('.tt-side');
     $$('.tt-side').forEach((x) => x.classList.toggle('drop', !!onSide));
     d.ghost.classList.toggle('del', !!onSide);
-    if (!col) { d.target = null; d.prev.remove(); return; }
+    $$('.tt-blk.swap').forEach((x) => x.classList.remove('swap'));
+    d.swap = null;
+    const ob = ((d.mode === 'new' && d.kind === 'artist' && d.id) || d.mode === 'artist') && under && under.closest('.tt-blk.artist');
+    if (ob && !(d.sl && ob.dataset.slot === d.sl.id)) { ob.classList.add('swap'); d.swap = ob.dataset.slot; d.target = null; d.prev.remove(); return; }
+    if (!col || !S.tt.edit || d.mode === 'artist') { d.target = null; d.prev.remove(); return; }
     const r = col.getBoundingClientRect();
     const raw = s + (e.clientY - r.top) / ppm - d.grab;
     let m = snap(raw);
@@ -212,13 +288,19 @@
     if (cancel) return render();
     const t = d.t;
     if (!d.moved) {
-      if (d.mode === 'move') editSlot(d.sl.id);
-      else if (d.mode === 'new' && d.kind === 'artist') openArtist(d.id);
-      else if (d.mode === 'new') toast('Glisse ce bloc sur la grille, à l’heure voulue');
+      if (d.mode === 'move' || d.mode === 'artist' || d.mode === 'click') editSlot(d.sl.id);
+      else if (d.mode === 'new' && d.kind === 'artist' && d.id) openArtist(d.id);
       return;
     }
     if (d.mode === 'resize') { d.sl.dur = d.dur; save(); return render(); }
     const under = document.elementFromPoint(e.clientX, e.clientY);
+    if (d.mode === 'artist') {
+      const to = d.swap && t.slots.find((x) => x.id === d.swap);
+      if (to) return addPiste(t, to, d.aid); // plus d'échange : l'artiste devient une piste du bloc visé
+      if (under && under.closest('.tt-side')) return dropFromSlot(t, d.sl, d.aid);
+      return render();
+    }
+    if (d.swap) { const sl = t.slots.find((x) => x.id === d.swap); if (sl) return addPiste(t, sl, d.id); }
     if (!d.target) {
       if (d.mode === 'move' && under && under.closest('.tt-side')) removeSlot(t, d.sl);
       else render();
@@ -226,18 +308,49 @@
     }
     if (d.mode === 'move') { Object.assign(d.sl, { stageId: d.target.stageId, start: d.target.start, dayId: S.tt.day }); delete d.sl.auto; }
     else {
-      t.slots.push({ id: uid(), dayId: S.tt.day, stageId: d.target.stageId, start: d.target.start, dur: d.dur, kind: d.kind, artistId: d.kind === 'artist' ? d.id : undefined, label: d.kind === 'artist' ? '' : d.label });
-      if (d.kind === 'artist') { const a = byId(d.id); const pl = placedMap(t)[d.id] || []; if (pl.length > 1) toast(`${a.name} est maintenant placé ${pl.length} fois`); }
+      t.slots.push({ id: uid(), dayId: S.tt.day, stageId: d.target.stageId, start: d.target.start, dur: d.dur, kind: d.kind, artistId: d.kind === 'artist' ? d.id || undefined : undefined, label: d.kind === 'artist' ? '' : d.label });
     }
     save(); render();
   };
   document.addEventListener('pointerup', (e) => endDrag(e, false));
   document.addEventListener('pointercancel', (e) => endDrag(e, true));
 
+  // retire un artiste d'un bloc (retenu ou piste), l'emplacement reste
+  function dropFromSlot(t, sl, id) {
+    const snap = JSON.stringify({ a: sl.artistId, c: sl.cands });
+    if (sl.artistId === id) delete sl.artistId;
+    sl.cands = (sl.cands || []).filter((x) => x !== id); if (!sl.cands.length) delete sl.cands;
+    save(); render();
+  }
+  // ajoute un artiste aux pistes d'un bloc (toast : le retenir tout de suite)
+  function addPiste(t, sl, id) {
+    const a = byId(id); if (!a) return render();
+    sl.cands = sl.cands || [];
+    if (sl.artistId === id || sl.cands.includes(id)) { render(); return; }
+    sl.cands.push(id); save(); render();
+    const n = candsOf(sl).length;
+  }
+  // change (ou vide) l'artiste d'un bloc, le bloc garde sa place
+  function setArtist(t, sl, id) {
+    const old = sl.artistId;
+    if ((old || '') === (id || '')) return render();
+    if (id) sl.artistId = id; else delete sl.artistId;
+    save(); render();
+    const a = id ? byId(id) : null, pl = id ? placedMap(t)[id] || [] : [];
+  }
+
+  // artiste glissé d'un bloc à un autre : échange (ou déplacement si le bloc d'arrivée est vide)
+  function swapArtists(t, from, to) {
+    const a = from.artistId, b = to.artistId;
+    if (b) from.artistId = b; else delete from.artistId;
+    to.artistId = a;
+    save(); render();
+    const na = (byId(a) || {}).name, nb = b ? (byId(b) || {}).name : '';
+  }
+
   function removeSlot(t, sl) {
     const i = t.slots.indexOf(sl); if (i < 0) return;
     t.slots.splice(i, 1); save(); render();
-    toast(`${slotLabel(sl)} retiré de la timetable`, { action: 'Annuler', onAction: () => { t.slots.splice(i, 0, sl); save(); render(); } });
   }
 
   // recale les passages d'une scène les uns après les autres, avec un changement de plateau entre deux artistes
@@ -255,16 +368,34 @@
   function withUndo(t, label, fn) {
     const snap0 = JSON.stringify(t.slots);
     fn(); save(); render();
-    toast(label, { action: 'Annuler', onAction: () => { t.slots = JSON.parse(snap0); save(); render(); } });
   }
 
   // ---------- modifier un créneau ----------
   function editSlot(id) {
     const t = cur(), sl = t.slots.find((x) => x.id === id); if (!sl) return;
-    const a = sl.kind === 'artist' ? byId(sl.artistId) : null;
+    const isA = sl.kind === 'artist';
+    let a = artOf(sl), pick = a ? a.id : '', cands = (sl.cands || []).filter((id) => byId(id));
+    const cand = (q) => {
+      const nq = norm(q), placed = placedMap(t);
+      let L = nq ? artists().filter((x) => norm([x.name, x.styles.join(' '), x.city, x.country].join(' ')).includes(nq)) : proposedArtists();
+      L = [...L].sort((x, y) => rank(x) - rank(y) || (y.priority || 0) - (x.priority || 0) || x.name.localeCompare(y.name, 'fr')).slice(0, 40);
+      return L.map((x) => `<div class="it ${x.id === pick ? 'on' : ''}">${avatar(x, 'sm')}<div class="tx"><b>${esc(x.name)}</b><span>${esc([x.styles.slice(0, 2).join(', '), feeText(x), placed[x.id] && x.id !== sl.artistId ? 'déjà placé' : ''].filter(Boolean).join(' · '))}</span></div>${pill(stOf(x)) || ''}
+        ${cands.includes(x.id) ? '<span class="muted" style="font-size:12px">en piste</span>' : `<button class="btn sm" data-ts-add="${x.id}">${ic('plus')}Piste</button>`}<button class="btn sm ${x.id === pick ? 'primary' : ''}" data-ts-pick="${x.id}">${x.id === pick ? 'Retenu' : 'Retenir'}</button></div>`).join('') || '<p class="muted" style="margin:6px">Aucun artiste.</p>';
+    };
+    const pistes = () => {
+      const L = cands.map(byId).filter(Boolean);
+      if (!L.length) return `<p class="muted" style="margin:4px 0 0;font-size:13px">Aucune piste. Ajoute des artistes envisagés pour ce créneau (bouton « Piste » ci-dessous, ou glisse-les sur le bloc), tu retiendras le bon plus tard.</p>`;
+      return L.map((x) => `<div class="it ${x.id === pick ? 'on' : ''}">${avatar(x, 'sm')}<div class="tx"><b>${esc(x.name)}</b><span>${esc([x.styles.slice(0, 2).join(', '), origin(x), feeText(x)].filter(Boolean).join(' · '))}</span></div>${pill(stOf(x)) || ''}
+        <button class="btn sm ghost icon" data-ts-listen="${x.id}" title="Ouvrir la fiche (écouter)">${ic('play')}</button><button class="btn sm ${x.id === pick ? 'primary' : ''}" data-ts-pick="${x.id}">${x.id === pick ? 'Retenu' : 'Retenir'}</button><button class="btn sm ghost icon" data-ts-rm="${x.id}" title="Retirer des pistes">${ic('x')}</button></div>`).join('');
+    };
+    const cardA = () => { const x = pick ? byId(pick) : null; return x ? `<div class="it" data-ts-open style="cursor:pointer">${avatar(x)}<div class="tx"><b>${esc(x.name)}</b><span>${esc([x.styles.join(', '), origin(x), feeText(x)].filter(Boolean).join(' · '))}</span></div>${pill(stOf(x)) || '<span class="muted" style="font-size:12px">pas proposé</span>'}<button class="btn sm" data-ts-clear title="Garder le bloc sans artiste">${ic('x')}Vider</button></div>` : `<div class="it"><div class="av empty">${ic('user')}</div><div class="tx"><b>${EMPTY}</b><span>choisis un artiste ci-dessous</span></div></div>`; };
     modal({
-      title: a ? esc(a.name) : 'Bloc',
-      body: `${a ? `<div class="mini-list" style="margin-bottom:6px"><div class="it" data-ts-open style="cursor:pointer">${avatar(a)}<div class="tx"><b>${esc(a.name)}</b><span>${esc([a.styles.join(', '), origin(a), feeText(a)].filter(Boolean).join(' · '))}</span></div>${pill(stOf(a)) || '<span class="muted" style="font-size:12px">pas proposé</span>'}</div></div>`
+      title: isA ? `${esc(sl.label || 'Bloc artiste')} · ${(dayOf(t, sl.dayId) || {}).label || ''} ${hm(sl.start)}` : 'Bloc',
+      body: `${isA ? `<div class="ts-h">Retenu</div><div class="mini-list" id="ts-cur" style="margin-bottom:6px">${cardA()}</div>
+        <div class="ts-h">Pistes pour ce créneau <span class="muted" id="ts-pn">${cands.length || ''}</span></div><div class="mini-list" id="ts-pistes" style="margin-bottom:10px">${pistes()}</div>
+        <div class="search" style="margin-bottom:6px">${ic('search')}<input id="ts-q" style="width:100%" placeholder="Chercher dans la base (vide = artistes proposés)"></div>
+        <div class="mini-list" id="ts-list" style="max-height:30vh;overflow:auto">${cand('')}</div>
+        <div class="field" style="margin-top:10px"><label>Nom du bloc (affiché tant qu'il n'y a pas d'artiste)</label><input id="ts-label" value="${esc(sl.label || '')}" placeholder="ex. Tête d'affiche, DJ local, B2B surprise…"></div>`
         : `<div class="field"><label>Texte du bloc</label><input id="ts-label" value="${esc(sl.label || '')}"></div>`}
         <div class="form" style="padding:12px 0 0">
           <div class="field half"><label>Jour</label><select id="ts-day">${t.days.map((d) => `<option value="${d.id}" ${d.id === sl.dayId ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}</select></div>
@@ -281,13 +412,31 @@
         st.oninput = du.oninput;
         en.oninput = () => { let d = toMin(en.value) - toMin(st.value); if (d <= 0) d += 1440; du.value = d; };
         $('#ts-x', w).onclick = close;
-        const op = $('[data-ts-open]', w); if (op) op.onclick = () => { close(); openArtist(a.id); };
+        if (isA) {
+          const redraw = () => { $('#ts-cur', w).innerHTML = cardA(); $('#ts-pistes', w).innerHTML = pistes(); $('#ts-pn', w).textContent = cands.length || ''; $('#ts-list', w).innerHTML = cand($('#ts-q', w).value); };
+          $('#ts-q', w).oninput = redraw;
+          const onPick = (e) => {
+            const p = e.target.closest('[data-ts-pick]'), ad = e.target.closest('[data-ts-add]'), rm = e.target.closest('[data-ts-rm]'), li = e.target.closest('[data-ts-listen]');
+            if (li) { close(); return openArtist(li.dataset.tsListen); }
+            if (p) pick = pick === p.dataset.tsPick ? '' : p.dataset.tsPick;
+            else if (ad) { if (!cands.includes(ad.dataset.tsAdd)) cands.push(ad.dataset.tsAdd); }
+            else if (rm) { cands = cands.filter((x) => x !== rm.dataset.tsRm); if (pick === rm.dataset.tsRm) pick = ''; }
+            else return;
+            redraw();
+          };
+          $('#ts-list', w).onclick = onPick; $('#ts-pistes', w).onclick = onPick;
+          $('#ts-cur', w).onclick = (e) => {
+            if (e.target.closest('[data-ts-clear]')) { pick = ''; return redraw(); }
+            if (e.target.closest('[data-ts-open]') && pick) { close(); openArtist(pick); }
+          };
+        }
         $('#ts-del', w).onclick = () => { close(); removeSlot(t, sl); };
         $('#ts-ok', w).onclick = () => {
           const day = dayOf(t, $('#ts-day', w).value), [s] = range(day);
           let m = toMin(st.value); if (m < s) m += 1440;
           Object.assign(sl, { dayId: day.id, stageId: $('#ts-stage', w).value, start: m, dur: Math.max(SNAP, Number(du.value) || sl.dur), note: $('#ts-note', w).value.trim() });
-          if (!a) sl.label = $('#ts-label', w).value.trim();
+          if (!isA || !a || $('#ts-label', w)) sl.label = $('#ts-label', w).value.trim();
+          if (isA) { if (pick) sl.artistId = pick; else delete sl.artistId; if (cands.length) sl.cands = cands; else delete sl.cands; }
           delete sl.auto;
           if (day.id !== S.tt.day) S.tt.day = day.id;
           close(); save(); render();
@@ -304,7 +453,7 @@
         <div class="field half"><label>Durée d'un set par défaut (min)</label><input type="number" min="5" step="5" data-k="setDur" value="${dr.setDur}"></div>
         <div class="field half"><label>Changement de plateau (min)</label><input type="number" min="0" step="5" data-k="changeover" value="${dr.changeover}"></div>
         <h4>Scènes</h4>
-        <div class="full tt-cfg">${dr.stages.map((s, i) => `<div class="r"><input data-st="${i}" value="${esc(s.name)}" placeholder="Nom de la scène">${dr.stages.length > 1 ? `<button type="button" class="btn sm ghost icon" data-delst="${i}" title="Supprimer">${ic('x')}</button>` : ''}</div>`).join('')}
+        <div class="full tt-cfg">${dr.stages.map((s, i) => `<div class="r"><input data-st="${i}" value="${esc(s.name)}" placeholder="Nom de la scène" style="flex:2"><span class="muted">budget</span><input type="number" min="0" step="100" data-sb="${i}" value="${s.budget || ''}" placeholder="CHF" style="width:110px">${dr.stages.length > 1 ? `<button type="button" class="btn sm ghost icon" data-delst="${i}" title="Supprimer">${ic('x')}</button>` : ''}</div>`).join('')}
           <button type="button" class="btn sm" data-addst>${ic('plus')}Ajouter une scène</button></div>
         <h4>Jours et horaires</h4>
         <div class="full tt-cfg">${dr.days.map((d, i) => `<div class="r"><input data-dl="${i}" value="${esc(d.label)}" placeholder="Nom (ex. Vendredi)" style="flex:1.4"><input type="date" data-dd="${i}" value="${esc(d.date || '')}"><span class="muted">de</span><input type="time" data-ds="${i}" value="${esc(d.start)}"><span class="muted">à</span><input type="time" data-de="${i}" value="${esc(d.end)}">${dr.days.length > 1 ? `<button type="button" class="btn sm ghost icon" data-delday="${i}" title="Supprimer">${ic('x')}</button>` : ''}</div>`).join('')}
@@ -314,6 +463,7 @@
     const read = (w) => {
       $$('[data-k]', w).forEach((i) => (dr[i.dataset.k] = i.type === 'number' ? Math.max(0, Number(i.value) || 0) : i.value.trim()));
       $$('[data-st]', w).forEach((i) => (dr.stages[+i.dataset.st].name = i.value.trim()));
+      $$('[data-sb]', w).forEach((i) => (dr.stages[+i.dataset.sb].budget = Number(i.value) || 0));
       [['dl', 'label'], ['dd', 'date'], ['ds', 'start'], ['de', 'end']].forEach(([k, f]) => $$(`[data-${k}]`, w).forEach((i) => (dr.days[+i.dataset[k]][f] = i.value.trim())));
     };
     modal({
@@ -334,7 +484,7 @@
         $('#cf-x', w).onclick = close;
         if (!isNew) $('#cf-del', w).onclick = async () => {
           if (!(await confirmBox(`Supprimer la version « ${esc(t.name)} » et ses ${live(t).length} créneaux ?`, 'Supprimer'))) return;
-          S.data.timetables = all().filter((x) => x !== t); S.data.ttActive = ''; save(); close(); render(); toast('Version supprimée');
+          S.data.timetables = all().filter((x) => x !== t); S.data.ttActive = ''; save(); close(); render();
         };
         $('#cf-ok', w).onclick = async () => {
           read(w);
@@ -347,7 +497,6 @@
           t.slots = t.slots.filter((x) => dayIds.has(x.dayId) && stIds.has(x.stageId));
           if (isNew) all().push(t);
           S.data.ttActive = t.id; save(); close(); render();
-          if (isNew) toast(`Timetable « ${t.name} » créée`);
         };
       },
     });
@@ -360,7 +509,9 @@
       const L = live(t).filter((x) => x.dayId === day.id);
       return `<div class="pg"><div class="k">${esc(st.edition)} · ${esc(t.name)}</div><h1>${esc(day.label)}${day.date ? ` <small>${fmtDate(day.date, { day: 'numeric', month: 'long', year: 'numeric' })}</small>` : ''}</h1>
         <div class="cols">${t.stages.map((sg) => `<div class="c"><h2>${esc(sg.name)}</h2>${L.filter((x) => x.stageId === sg.id).sort((a, b) => a.start - b.start).map((x) => {
-          const a = x.kind === 'artist' ? byId(x.artistId) : null;
+          const a = artOf(x);
+          const C = candsOf(x);
+          if (!a && x.kind === 'artist') return `<div class="r"><span class="t">${hm(x.start)}–${hm(x.start + x.dur)}</span><div><b class="tbd">${esc(x.label || 'À définir')}</b>${x.label ? ' <span class="tent">À définir</span>' : ''}${C.length ? `<div class="m">Pistes : ${esc(C.map((c) => c.name).join(', '))}</div>` : ''}${x.note ? `<div class="m">${esc(x.note)}</div>` : ''}</div></div>`;
           return a ? `<div class="r"><span class="t">${hm(x.start)}–${hm(x.start + x.dur)}</span><div><b>${esc(a.name)}</b>${stOf(a) && stOf(a) !== 'confirme' ? ` <span class="tent">${esc(STATUS_L[stOf(a)])}</span>` : ''}<div class="m">${esc([a.styles.join(', '), origin(a)].filter(Boolean).join(' · '))}${x.note ? ' · ' + esc(x.note) : ''}</div></div></div>`
             : `<div class="r b"><span class="t">${hm(x.start)}–${hm(x.start + x.dur)}</span><div>${esc(x.label || 'Pause')}</div></div>`;
         }).join('') || '<p class="m">—</p>'}</div>`).join('')}</div></div>`;
@@ -373,12 +524,13 @@
       .cols { display: flex; gap: 6mm; } .c { flex: 1; min-width: 0; } h2 { font-size: 12pt; margin: 0 0 3mm; padding-bottom: 2mm; border-bottom: 2px solid #0f1a2e; }
       .r { display: flex; gap: 4mm; padding: 2.4mm 0; border-bottom: 1px solid #e2e6ee; page-break-inside: avoid; } .t { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; width: 25mm; flex: none; }
       .r b { font-size: 11pt; } .m { color: #6b778c; font-size: 8.5pt; margin-top: 1px; } .r.b { color: #7a8699; font-style: italic; font-size: 9pt; padding: 1.4mm 0; }
-      .tent { font-size: 7.5pt; background: #fff2db; color: #a15c00; padding: 1px 6px; border-radius: 8px; font-weight: 700; }
+      .tbd { color: #7a8699; font-style: italic; } .tent { font-size: 7.5pt; background: #fff2db; color: #a15c00; padding: 1px 6px; border-radius: 8px; font-weight: 700; }
     </style></head><body>${pages}</body></html>`;
   }
 
   // ---------- actions ----------
   Object.assign(ACT, {
+    'tt-edit': () => { S.tt.edit = !S.tt.edit; render(); },
     'tt-day': (el) => { S.tt.day = el.dataset.id; render(); },
     'tt-src': (el) => { S.tt.src = el.dataset.src; render(); },
     'tt-zoom': (el) => { const i = ZOOMS.indexOf(S.tt.zoom); S.tt.zoom = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (i < 0 ? 2 : i) + Number(el.dataset.d)))]; render(); },
@@ -388,18 +540,109 @@
       const c = cur(), t = JSON.parse(JSON.stringify(c));
       t.id = uid(); t.name = `${c.name} (variante)`; t.createdAt = new Date().toISOString(); t.slots.forEach((x) => (x.id = uid()));
       all().push(t); S.data.ttActive = t.id; save(); render();
-      toast(`Copie créée : « ${t.name} ». Tu peux tester des changements sans toucher à l’original.`);
     },
     'tt-pack': (el) => { const t = cur(); withUndo(t, `${(stageOf(t, el.dataset.stage) || {}).name} : passages enchaînés`, () => pack(t, S.tt.day, el.dataset.stage)); },
     'tt-pack-all': () => { const t = cur(); withUndo(t, 'Passages enchaînés sur toutes les scènes', () => t.stages.forEach((s) => pack(t, S.tt.day, s.id))); },
     'tt-pdf': async () => {
-      const t = cur(); toast('Création du PDF…');
+      const t = cur();
       const r = await window.bv.exportPdf(pdfHtml(t), `${(settings().edition || 'Festival').replace(/[^\w -]/g, '')} - Timetable ${t.name.replace(/[^\w -]/g, '')}.pdf`);
-      if (r && r.error) toast(r.error, { error: true }); else if (r && r.ok) toast('PDF créé');
+      if (r && r.error) toast(r.error, { error: true });
     },
   });
 
+
+  // ---------- pilotage par Orbiz (chaque action s'annule depuis le toast) ----------
+  const toMinIn = (t, day, hhmm) => { const [s0] = range(day); let m = toMin(hhmm); if (m < s0) m += 1440; return m; };
+  const findIn = (L, v, key = 'name') => { if (!v) return null; const n = norm(v); return L.find((x) => x.id === v) || L.find((x) => norm(x[key]) === n) || L.find((x) => norm(x[key]).includes(n)); };
+  const artistOf = (v) => (v ? byId(v) || artists().find((a) => norm(a.name) === norm(v)) || artists().find((a) => norm(a.name).includes(norm(v))) : null);
+  function agentDo(label, fn) {
+    const t = cur(), snap = JSON.stringify(t);
+    let r;
+    try { r = fn(t); } catch (e) { return { error: String(e.message || e) }; }
+    if (r && r.error) return r;
+    if (prevTT && prevTT.id === t.id) { UNDO.push({ id: t.id, j: snap }); prevTT = { id: t.id, j: JSON.stringify(t) }; }
+    save(); if (S.view === 'timetable') render();
+    return { ok: true, ...(r || {}) };
+  }
+  const slotOf = (t, id) => { const x = t.slots.find((y) => y.id === id); if (!x) throw new Error(`Bloc ${id} introuvable : utilise get_timetable pour avoir les slot_id.`); return x; };
+  const where = (t, x) => `${(dayOf(t, x.dayId) || {}).label} ${hm(x.start)} · ${(stageOf(t, x.stageId) || {}).name}`;
+  const agent = {
+    place_artist({ slot_id, artist }) {
+      const a = artistOf(artist); if (!a) return { error: `Artiste « ${artist} » introuvable dans la base.` };
+      return agentDo(`${a.name} placé`, (t) => { const x = slotOf(t, slot_id); if (x.kind !== 'artist') throw new Error('Ce bloc n’est pas un bloc artiste (pause ou bloc libre).'); const old = artOf(x); x.artistId = a.id; return { bloc: where(t, x), remplace: old ? old.name : undefined }; });
+    },
+    swap_artists({ slot_a, slot_b }) {
+      return agentDo('artistes échangés', (t) => { const x = slotOf(t, slot_a), y = slotOf(t, slot_b); const a = x.artistId, b = y.artistId; if (b) x.artistId = b; else delete x.artistId; if (a) y.artistId = a; else delete y.artistId; return {}; });
+    },
+    add_candidates({ slot_id, artists: L = [] }) {
+      const A = (Array.isArray(L) ? L : [L]).map((v) => [v, artistOf(v)]);
+      const miss = A.filter(([, a]) => !a).map(([v]) => v);
+      if (miss.length === A.length) return { error: `Artiste(s) introuvable(s) : ${miss.join(', ')}` };
+      return agentDo('pistes ajoutées', (t) => { const x = slotOf(t, slot_id); if (x.kind !== 'artist') throw new Error('Ce bloc n’est pas un bloc artiste.'); x.cands = x.cands || []; A.forEach(([, a]) => a && !x.cands.includes(a.id) && x.cands.push(a.id)); return { bloc: where(t, x), pistes: candsOf(x).map((c) => c.name), introuvables: miss.length ? miss : undefined }; });
+    },
+    remove_candidate({ slot_id, artist }) {
+      const a = artistOf(artist); if (!a) return { error: `Artiste « ${artist} » introuvable.` };
+      return agentDo(`${a.name} retiré des pistes`, (t) => { const x = slotOf(t, slot_id); x.cands = (x.cands || []).filter((id) => id !== a.id); if (!x.cands.length) delete x.cands; });
+    },
+    clear_slot({ slot_id }) { return agentDo('bloc vidé', (t) => { const x = slotOf(t, slot_id); delete x.artistId; return { bloc: where(t, x) }; }); },
+    rename_slot({ slot_id, label }) { return agentDo('bloc renommé', (t) => { slotOf(t, slot_id).label = String(label || '').trim(); }); },
+    add_slot({ day, stage, start, duration_min, kind = 'artist', artist, label = '', note = '' }) {
+      return agentDo('bloc ajouté', (t) => {
+        const d = findIn(t.days, day, 'label'), st = findIn(t.stages, stage); if (!d) throw new Error(`Jour « ${day} » introuvable.`); if (!st) throw new Error(`Scène « ${stage} » introuvable.`);
+        const a = artist ? artistOf(artist) : null; if (artist && !a) throw new Error(`Artiste « ${artist} » introuvable.`);
+        const k = ['artist', 'break', 'free'].includes(kind) ? kind : 'artist';
+        const x = { id: uid(), dayId: d.id, stageId: st.id, start: toMinIn(t, d, start), dur: Math.max(5, Number(duration_min) || (k === 'artist' ? t.setDur : t.changeover)), kind: k, label: label || (k === 'break' ? 'Changement de plateau' : ''), note };
+        if (a && k === 'artist') x.artistId = a.id;
+        t.slots.push(x); return { slot_id: x.id, bloc: where(t, x) };
+      });
+    },
+    update_slot({ slot_id, day, stage, start, duration_min, note, kind }) {
+      return agentDo('bloc modifié', (t) => {
+        const x = slotOf(t, slot_id);
+        if (day) { const d = findIn(t.days, day, 'label'); if (!d) throw new Error(`Jour « ${day} » introuvable.`); x.dayId = d.id; }
+        if (stage) { const st = findIn(t.stages, stage); if (!st) throw new Error(`Scène « ${stage} » introuvable.`); x.stageId = st.id; }
+        if (start) x.start = toMinIn(t, dayOf(t, x.dayId), start);
+        if (duration_min) x.dur = Math.max(5, Number(duration_min));
+        if (note !== undefined) x.note = note;
+        if (kind && ['artist', 'break', 'free'].includes(kind)) { x.kind = kind; if (kind !== 'artist') delete x.artistId; }
+        delete x.auto; return { bloc: where(t, x) };
+      });
+    },
+    remove_slot({ slot_id }) { return agentDo('bloc supprimé', (t) => { const x = slotOf(t, slot_id); t.slots = t.slots.filter((y) => y !== x); }); },
+    pack_stage({ day, stage }) {
+      return agentDo('passages enchaînés', (t) => { const d = findIn(t.days, day, 'label') || dayOf(t, S.tt.day); const L = stage ? [findIn(t.stages, stage)] : t.stages; if (!d || L.includes(undefined)) throw new Error('Jour ou scène introuvable.'); L.forEach((st) => pack(t, d.id, st.id)); });
+    },
+    // réglages : scènes (nom, budget), jours (nom, date, horaires), durées par défaut. Les listes données remplacent les actuelles ;
+    // garder l'id d'une scène / d'un jour existant conserve ses blocs, sinon ses blocs sont supprimés.
+    configure_timetable({ name, set_duration_min, changeover_min, stages, days }) {
+      return agentDo('réglages de la timetable modifiés', (t) => {
+        if (name) t.name = name;
+        if (set_duration_min) t.setDur = Number(set_duration_min);
+        if (changeover_min != null) t.changeover = Number(changeover_min);
+        if (Array.isArray(stages)) t.stages = stages.map((x) => { const o = t.stages.find((y) => y.id === x.id) || findIn(t.stages, x.name) || { id: uid() }; return { ...o, name: x.name || o.name || 'Scène', budget: x.budget != null ? Number(x.budget) || 0 : o.budget || 0 }; });
+        if (Array.isArray(days)) t.days = days.map((x) => { const o = t.days.find((y) => y.id === x.id) || findIn(t.days, x.label, 'label') || { id: uid() }; return { ...o, label: x.label || o.label || 'Jour', date: x.date ?? o.date ?? '', start: x.start || o.start || '18:00', end: x.end || o.end || '03:00' }; });
+        const ds = new Set(t.days.map((d) => d.id)), ss = new Set(t.stages.map((x) => x.id)), n0 = t.slots.length;
+        t.slots = t.slots.filter((x) => ds.has(x.dayId) && ss.has(x.stageId));
+        if (!t.days.some((d) => d.id === S.tt.day)) S.tt.day = (t.days[0] || {}).id || '';
+        return { blocs_supprimes: n0 - t.slots.length || undefined };
+      });
+    },
+    timetable_version({ action = 'select', version, name }) {
+      const t0 = cur();
+      if (action === 'select') { const v = findIn(versions(), version); if (!v) return { error: 'Version introuvable.' }; S.data.ttActive = v.id; S.tt.day = ''; save(); render(); return { ok: true, version: v.name }; }
+      if (action === 'duplicate' || action === 'new') {
+        const t = action === 'duplicate' ? JSON.parse(JSON.stringify(t0)) : defaultTT();
+        if (action === 'duplicate') t.slots.forEach((x) => (x.id = uid())); else { t.days = JSON.parse(JSON.stringify(t0.days)); t.stages = JSON.parse(JSON.stringify(t0.stages)); }
+        t.id = uid(); t.name = name || `${t0.name} (variante)`; t.createdAt = new Date().toISOString();
+        all().push(t); S.data.ttActive = t.id; save(); render(); return { ok: true, version: t.name, version_id: t.id };
+      }
+      return { error: 'action = select | duplicate | new' };
+    },
+    show_timetable({ day } = {}) { const t = cur(); const d = findIn(t.days, day, 'label'); if (d) S.tt.day = d.id; go('timetable'); return { ok: true }; },
+  };
+
   window.TT = {
+    agent,
     view,
     onInput(el) { if (el.dataset.input !== 'tt-q') return false; S.tt.q = el.value; render(); return true; },
     onChange(el) { if (el.dataset.change !== 'tt-version') return false; S.data.ttActive = el.value; S.tt.day = ''; save(); render(); return true; },
@@ -415,12 +658,12 @@
       const one = (t) => {
         const placed = placedMap(t);
         return {
-          version: t.name, active: t.id === S.data.ttActive, duree_set_defaut_min: t.setDur, changement_plateau_min: t.changeover,
+          version: t.name, version_id: t.id, active: t.id === S.data.ttActive, duree_set_defaut_min: t.setDur, changement_plateau_min: t.changeover,
           jours: t.days.map((d) => { const bad = conflicts(t, d.id); return {
-            jour: d.label, date: d.date || undefined, horaires: `${d.start} → ${d.end}`,
-            scenes: t.stages.map((sg) => ({ scene: sg.name, passages: live(t).filter((x) => x.dayId === d.id && x.stageId === sg.id).sort((a, b) => a.start - b.start).map((x) => ({
-              debut: hm(x.start), fin: hm(x.start + x.dur), duree_min: x.dur, type: x.kind === 'artist' ? 'artiste' : x.kind === 'break' ? 'pause' : 'bloc',
-              nom: slotLabel(x), artist_id: x.artistId, statut: x.artistId ? STATUS_L[stOf(byId(x.artistId))] || 'non proposé' : undefined, conflit: bad.has(x.id) || undefined, note: x.note || undefined })) })),
+            jour: d.label, day_id: d.id, date: d.date || undefined, horaires: `${d.start} → ${d.end}`,
+            scenes: t.stages.map((sg) => ({ scene: sg.name, stage_id: sg.id, budget_chf: Number(sg.budget) || undefined, cachets_places_chf: Math.round(stageBudget(t, sg).used), passages: live(t).filter((x) => x.dayId === d.id && x.stageId === sg.id).sort((a, b) => a.start - b.start).map((x) => ({
+              slot_id: x.id, debut: hm(x.start), fin: hm(x.start + x.dur), duree_min: x.dur, type: x.kind === 'artist' ? 'artiste' : x.kind === 'break' ? 'pause' : 'bloc',
+              nom: slotLabel(x), nom_du_bloc: x.label || undefined, artist_id: artOf(x) ? x.artistId : undefined, pistes: candsOf(x).length ? candsOf(x).map((c) => ({ id: c.id, nom: c.name, cachet: feeText(c) || undefined })) : undefined, statut: artOf(x) ? STATUS_L[stOf(artOf(x))] || 'non proposé' : x.kind === 'artist' ? 'artiste à définir' : undefined, conflit: bad.has(x.id) || undefined, note: x.note || undefined })) })),
           }; }),
           confirmes_pas_places: proposedArtists().filter((a) => stOf(a) === 'confirme' && !placed[a.id]).map((a) => ({ id: a.id, nom: a.name })),
         };

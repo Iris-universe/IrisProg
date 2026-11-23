@@ -12,13 +12,15 @@ const S = {
   data: { artists: [], settings: { ...DEFAULT_SETTINGS } },
   view: 'dashboard',
   f: { styles: [], status: '', via: '', q: '', country: '', minPrio: 0, period: '', from: '', to: '', pop: '', sort: 'recent' },
-  layout: 'grid',
+  layout: 'list',
+  fOpen: false, // panneau de filtres (vue Artistes)
   pf: { q: '', status: '', layout: 'board' }, // vue Propositions
   drawer: null, // { id, edit, draft }
   sel: null, // mode sélection (vue Artistes) : Set d'ids, null = désactivé
   selLast: null,
   openSecs: new Set(), // sections repliables ouvertes dans la fiche
   player: null, // { id, k } lecteur choisi dans la fiche
+  dtab: 'apercu', // onglet de la fiche : apercu | booking | activite
 };
 
 // ---------- persistance ----------
@@ -62,7 +64,23 @@ function blankArtist() {
 function fixArtist(a) {
   const b = blankArtist();
   return { ...b, ...a, links: { ...b.links, ...(a.links || {}) }, contact: { ...b.contact, ...(a.contact || {}) }, fee: { ...b.fee, ...(a.fee || {}), includes: { ...((a.fee || {}).includes || {}) } },
-    styles: a.styles || [], history: a.history || [], mailLinks: a.mailLinks || [], tags: a.tags || [], messages: a.messages || [] };
+    styles: a.styles || [], history: a.history || [], mailLinks: a.mailLinks || [], tags: a.tags || [], messages: a.messages || [], log: a.log || [] };
+}
+// Journal automatique (enrichissement, IA, imports) : à part des notes, qui restent celles que tu écris
+function logTo(a, t) { (a.log = a.log || []).unshift({ d: new Date().toISOString(), t }); }
+const AUTO_LINE = /^(\[(Enrichissement|IA)[^\]]*\]|IA : |Fiche créée depuis la recherche|Proposé par .*\(tableau « Proposition artistes)/;
+function migrateLogs() {
+  let n = 0;
+  artists().forEach((a) => {
+    const lines = String(a.notes || '').split('\n');
+    const auto = lines.filter((l) => AUTO_LINE.test(l.trim()));
+    if (!auto.length) return;
+    a.log = a.log || [];
+    auto.forEach((l) => { const m = l.match(/^\[(?:Enrichissement|IA) ([^\]]*)\]/); a.log.push({ d: a.updatedAt || a.createdAt, t: l.trim(), when: m ? m[1] : '' }); });
+    a.notes = lines.filter((l) => !AUTO_LINE.test(l.trim())).join('\n').trim();
+    n++;
+  });
+  return n;
 }
 function touch(a, hist) {
   a.updatedAt = new Date().toISOString();
@@ -165,14 +183,15 @@ function renderNav() {
     b.classList.toggle('on', S.view === n.v || (n.v === 'proposals' && S.view === 'pipeline'));
   });
   const dark = document.documentElement.dataset.theme === 'dark';
-  $('#theme-btn').innerHTML = `${ic(dark ? 'sun' : 'moon')}<span>${dark ? 'Mode clair' : 'Mode sombre'}</span>`;
-  $('[data-act="ask-orbiz"]').innerHTML = `${ic('sparkle')}<span>Demander à Orbiz</span>`;
+  $('#theme-btn').innerHTML = ic(dark ? 'sun' : 'moon'); $('#theme-btn').title = dark ? 'Mode clair' : 'Mode sombre';
+  $('[data-act="ask-orbiz"]').innerHTML = `${ic('sparkle')}<span>Orbiz</span>`;
+  $('#nav-search').innerHTML = `${ic('search')}<span>Rechercher</span><kbd>Ctrl K</kbd>`;
   $('#brand-name').textContent = settings().edition || 'IrisProg';
   const st = settings();
   let cd = '';
   if (st.dateStart) {
     const days = Math.ceil((new Date(st.dateStart) - new Date(new Date().toDateString())) / 864e5);
-    if (days >= 0) cd = `<div class="countdown"><b>J-${days}</b><span>avant le festival · ${fmtDate(st.dateStart, { day: 'numeric', month: 'long' })}</span></div>`;
+    if (days >= 0) cd = `<div class="countdown"><b>J-${days}</b><span>${fmtDate(st.dateStart, { day: 'numeric', month: 'long', year: 'numeric' })}</span></div>`;
   }
   $('#countdown').innerHTML = cd;
 }
@@ -336,6 +355,48 @@ function viaIcon(v) {
 }
 const head = (title, sub, right = '') => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div><div class="sp"></div>${right}</div>`;
 
+// ---------- recherche globale (Ctrl K) : artistes de la base, écrans, actions ----------
+function openPalette(q0 = '') {
+  if ($('.pal-wrap')) return;
+  const w = document.createElement('div');
+  w.className = 'pal-wrap';
+  w.innerHTML = `<div class="pal"><div class="pal-in">${ic('search')}<input id="pal-q" placeholder="Rechercher un artiste, un écran, une action…" autocomplete="off"><kbd>Échap</kbd></div><div class="pal-res" id="pal-res"></div></div>`;
+  $('#modal-root').appendChild(w);
+  const inp = $('#pal-q', w); inp.value = q0;
+  let items = [], idx = 0;
+  const close = () => w.remove();
+  const VIEWS = NAV.map((n) => ({ kind: 'Aller à', label: n.l, icon: n.i, run: () => go(n.v) }));
+  const draw = () => {
+    const q = norm(inp.value);
+    const words = q.split(/\s+/).filter(Boolean);
+    const hay = (a) => norm([a.name, a.city, a.country, a.styles.join(' '), a.tags.join(' '), a.contact.agency, a.source].join(' '));
+    const scoreA = (a) => { const n = norm(a.name); return n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3; };
+    const A = q ? artists().filter((a) => words.every((x) => hay(a).includes(x))).sort((a, b) => scoreA(a) - scoreA(b) || a.name.localeCompare(b.name, 'fr')).slice(0, 8) : [...artists()].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')).slice(0, 5);
+    const acts = [
+      { kind: 'Action', label: q ? `Chercher « ${inp.value.trim()} » sur internet (IA)` : 'Ajouter un artiste', icon: 'plus', run: () => addArtistDialog(false, inp.value.trim()) },
+      ...VIEWS.filter((v) => !q || norm(v.label).includes(q)),
+      ...(!q || 'nouvelle proposition'.includes(q) ? [{ kind: 'Action', label: `Ajouter des propositions ${edition()}`, icon: 'board', run: () => addProposalsDialog() }] : []),
+    ];
+    items = [...A.map((a) => ({ kind: q ? 'Artiste' : 'Récents', label: a.name, sub: [origin(a), a.styles.slice(0, 2).join(', ')].filter(Boolean).join(' · '), a, run: () => openArtist(a.id) })), ...acts];
+    idx = Math.min(idx, items.length - 1);
+    let last = '';
+    $('#pal-res', w).innerHTML = items.map((it, i) => { const h = it.kind !== last ? `<div class="pal-h">${esc(it.kind)}</div>` : ''; last = it.kind;
+      return `${h}<div class="pal-it ${i === idx ? 'on' : ''}" data-i="${i}">${it.a ? avatar(it.a, 'xs') : `<span class="pal-ic">${ic(it.icon)}</span>`}<span class="tx"><b>${esc(it.label)}</b>${it.sub ? `<span>${esc(it.sub)}</span>` : ''}</span>${it.a && stOf(it.a) ? pill(stOf(it.a)) : ''}</div>`; }).join('')
+      || '<div class="pal-empty">Rien trouvé</div>';
+  };
+  const run = (i) => { const it = items[i]; if (!it) return; close(); it.run(); };
+  inp.oninput = () => { idx = 0; draw(); };
+  inp.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); idx = Math.min(items.length - 1, idx + 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); idx = Math.max(0, idx - 1); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(idx); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+  };
+  w.addEventListener('mousedown', (e) => { if (e.target === w) close(); });
+  $('#pal-res', w).onclick = (e) => { const it = e.target.closest('[data-i]'); if (it) run(+it.dataset.i); };
+  draw(); inp.focus();
+}
+
 // ---------- liste des artistes ----------
 function viewArtists() {
   const A = artists();
@@ -348,27 +409,38 @@ function viewArtists() {
   const vias = [...new Set([...FOUND_VIA, ...A.map(viaOf)])].filter((v) => baseVia.some((a) => viaOf(a) === v) || S.f.via === v);
   const countries = [...new Set(A.map((a) => a.country).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
 
+  const nF = [S.f.styles.length, S.f.status, S.f.via, S.f.country, S.f.minPrio, S.f.period, S.f.pop, S.f.sugg].filter(Boolean).length;
   const toolbar = `<div class="toolbar">
-      <div class="search">${ic('search')}<input id="q" placeholder="Rechercher un artiste, une ville, une agence…" value="${esc(S.f.q)}" data-input="q"></div>
-      <select class="sel" data-change="country"><option value="">Tous les pays</option>${countries.map((c) => `<option ${S.f.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-      <select class="sel" data-change="period" title="Date de la demande">${PERIODS.map(([v, l]) => `<option value="${v}" ${S.f.period === v ? 'selected' : ''}>${l}</option>`).join('')}${[...new Set(A.map((a) => artistDate(a).getFullYear()))].sort((x, y) => y - x).map((y) => `<option value="y${y}" ${S.f.period === 'y' + y ? 'selected' : ''}>Année ${y}</option>`).join('')}<option value="custom" ${S.f.period === 'custom' ? 'selected' : ''}>Entre deux dates…</option></select>
-      ${S.f.period === 'custom' ? `<span class="muted">du</span><input type="date" class="sel" value="${esc(S.f.from)}" data-change="from"><span class="muted">au</span><input type="date" class="sel" value="${esc(S.f.to)}" data-change="to">` : ''}
-      <select class="sel" data-change="pop" title="Popularité (Spotify + Instagram + SoundCloud)"><option value="">Toutes popularités</option>${POP_TIERS.map(([, t]) => `<option ${S.f.pop === t ? 'selected' : ''}>${t}</option>`).join('')}<option ${S.f.pop === 'Inconnue' ? 'selected' : ''}>Inconnue</option></select>
-      <select class="sel" data-change="minPrio">${[[0, 'Toutes priorités'], [1, '★ et plus'], [2, '★★ et plus'], [3, '★★★ seulement']].map(([v, l]) => `<option value="${v}" ${S.f.minPrio == v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <select class="sel" data-change="sort">${[['recent', 'Demandes les plus récentes'], ['oldest', 'Demandes les plus anciennes'], ['updated', 'Modifiés récemment'], ['name', 'Nom (A→Z)'], ['priority', 'Priorité'], ['popularity', 'Popularité'], ['status', 'Statut'], ['feeDesc', 'Cachet décroissant'], ['feeAsc', 'Cachet croissant'], ['country', 'Pays']].map(([v, l]) => `<option value="${v}" ${S.f.sort === v ? 'selected' : ''}>Tri : ${l}</option>`).join('')}</select>
-      <div class="sp" style="flex:1"></div>
-      <div class="seg"><button class="${S.layout === 'grid' ? 'on' : ''}" data-act="layout" data-l="grid">${ic('grid')}Cartes</button><button class="${S.layout === 'list' ? 'on' : ''}" data-act="layout" data-l="list">${ic('list')}Liste</button></div>
+      <div class="search grow">${ic('search')}<input id="q" placeholder="Filtrer la base : nom, ville, style, agence, tag…" value="${esc(S.f.q)}" data-input="q">${S.f.q ? `<button class="x" data-act="clear-q" title="Effacer">${ic('x')}</button>` : ''}</div>
+      <button class="btn ${S.fOpen ? 'on' : ''}" data-act="filters-toggle">${ic('filter')}Filtres${nF ? `<span class="cnt">${nF}</span>` : ''}</button>
+      <select class="sel" data-change="sort">${[['recent', 'Demandes récentes'], ['oldest', 'Demandes anciennes'], ['updated', 'Modifiés récemment'], ['name', 'Nom (A→Z)'], ['priority', 'Priorité'], ['popularity', 'Popularité'], ['status', 'Statut'], ['feeDesc', 'Cachet décroissant'], ['feeAsc', 'Cachet croissant'], ['country', 'Pays']].map(([v, l]) => `<option value="${v}" ${S.f.sort === v ? 'selected' : ''}>Tri : ${l}</option>`).join('')}</select>
+      <div class="seg"><button class="${S.layout === 'list' ? 'on' : ''}" data-act="layout" data-l="list" title="Liste">${ic('list')}</button><button class="${S.layout === 'grid' ? 'on' : ''}" data-act="layout" data-l="grid" title="Cartes">${ic('grid')}</button></div>
     </div>`;
-
-  const filters = `<div class="filters">
+  const fpanel = !S.fOpen ? '' : `<div class="fpanel card"><div class="fgrid">
+      <div class="field"><label>Pays</label><select class="sel" data-change="country"><option value="">Tous les pays</option>${countries.map((c) => `<option ${S.f.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+</div>
+      <div class="field"><label>Date de la demande</label><select class="sel" data-change="period">${PERIODS.map(([v, l]) => `<option value="${v}" ${S.f.period === v ? 'selected' : ''}>${l}</option>`).join('')}${[...new Set(A.map((a) => artistDate(a).getFullYear()))].sort((x, y) => y - x).map((y) => `<option value="y${y}" ${S.f.period === 'y' + y ? 'selected' : ''}>Année ${y}</option>`).join('')}<option value="custom" ${S.f.period === 'custom' ? 'selected' : ''}>Entre deux dates…</option></select>
+      ${S.f.period === 'custom' ? `<div class="dates"><input type="date" class="sel" value="${esc(S.f.from)}" data-change="from"><span class="muted">→</span><input type="date" class="sel" value="${esc(S.f.to)}" data-change="to"></div>` : ''}</div>
+      <div class="field"><label>Popularité</label><select class="sel" data-change="pop"><option value="">Toutes popularités</option>${POP_TIERS.map(([, t]) => `<option ${S.f.pop === t ? 'selected' : ''}>${t}</option>`).join('')}<option ${S.f.pop === 'Inconnue' ? 'selected' : ''}>Inconnue</option></select></div>
+      <div class="field"><label>Priorité</label><select class="sel" data-change="minPrio">${[[0, 'Toutes priorités'], [1, '★ et plus'], [2, '★★ et plus'], [3, '★★★ seulement']].map(([v, l]) => `<option value="${v}" ${S.f.minPrio == v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    </div>
+    <div class="filters">
       <div class="chips"><span class="lbl">Styles</span>${allStyles.map((s) => `<button class="chip ${S.f.styles.includes(s) ? 'on' : ''}" data-act="toggle-style" data-style="${esc(s)}"><span class="dot" style="background:${styleColor(s)}"></span>${esc(s)}<span class="n">${sc[s] || 0}</span></button>`).join('') || '<span class="muted">Aucun style renseigné pour l’instant</span>'}</div>
       <div class="chips"><span class="lbl">${esc(edition())}</span><button class="chip ${!S.f.status ? 'on' : ''}" data-act="set-status-filter" data-status="">Tous<span class="n">${baseSt.length}</span></button><button class="chip ${S.f.status === 'in' ? 'on' : ''}" data-act="set-status-filter" data-status="in">${ic('board')}Proposés<span class="n">${baseSt.filter((a) => stOf(a)).length}</span></button><button class="chip ${S.f.status === 'out' ? 'on' : ''}" data-act="set-status-filter" data-status="out">Pas proposés<span class="n">${baseSt.filter((a) => !stOf(a)).length}</span></button></div>
       ${A.some((a) => a.suggest) ? `<div class="chips"><span class="lbl">À vérifier</span><button class="chip ${S.f.sugg ? 'on' : ''}" data-act="sugg-filter">${ic('refresh')}Suggestions d'origine ou de style<span class="n">${A.filter((a) => a.suggest).length}</span></button></div>` : ''}
       <div class="chips"><span class="lbl">Trouvé via</span><button class="chip ${!S.f.via ? 'on' : ''}" data-act="set-via-filter" data-via="">Partout<span class="n">${baseVia.length}</span></button>${vias.map((v) => `<button class="chip ${S.f.via === v ? 'on' : ''}" data-act="set-via-filter" data-via="${esc(v)}">${ic(viaIcon(v))}${esc(v)}<span class="n">${baseVia.filter((a) => viaOf(a) === v).length}</span></button>`).join('')}</div>
-    </div>`;
+    </div></div>`;
+  // filtres actifs : une ligne de pastilles qu'on retire d'un clic
+  const actv = [
+    ...S.f.styles.map((s) => [`${s}`, 'f-style', s]), S.f.status && [S.f.status === 'in' ? `Proposés ${edition()}` : S.f.status === 'out' ? 'Pas proposés' : STATUS_L[S.f.status], 'f-status'],
+    S.f.via && [S.f.via, 'f-via'], S.f.country && [S.f.country, 'f-country'], S.f.minPrio && ['★'.repeat(S.f.minPrio) + ' et plus', 'f-prio'],
+    S.f.period && [(PERIODS.find((p) => p[0] === S.f.period) || [0, S.f.period.startsWith('y') ? 'Année ' + S.f.period.slice(1) : 'Entre deux dates'])[1], 'f-period'],
+    S.f.pop && ['Popularité : ' + S.f.pop, 'f-pop'], S.f.sugg && ['À vérifier', 'f-sugg'],
+  ].filter(Boolean);
+  const filters = fpanel + (actv.length ? `<div class="active-f">${actv.map(([l, k, v]) => `<button class="chip on sm" data-act="unfilter" data-k="${k}" data-v="${esc(v || '')}">${esc(l)}${ic('x')}</button>`).join('')}</div>` : '');
 
   const total = list.reduce((t, a) => t + (feeCHF(a) || 0), 0);
-  const resbar = `<div class="resbar"><span><b>${list.length}</b> artiste${list.length > 1 ? 's' : ''}${activeFilters() ? ` sur ${A.length}` : ''}</span>${total ? `<span>· cachets cumulés ≈ <b>${money(total)}</b></span>` : ''}${activeFilters() ? '<span class="clear" data-act="clear-filters">Effacer les filtres</span>' : ''}</div>`;
+  const resbar = `<div class="resbar"><span><b>${list.length}</b> artiste${list.length > 1 ? 's' : ''}${activeFilters() ? ` sur ${A.length}` : ''}</span>${total ? `<span>· cachets ≈ <b>${money(total)}</b></span>` : ''}${activeFilters() ? '<span class="clear" data-act="clear-filters">Tout effacer</span>' : ''}</div>`;
 
   let body;
   if (!A.length) {
@@ -394,7 +466,7 @@ function viewArtists() {
       <button class="btn sm danger" data-act="sel-delete" ${S.sel.size ? '' : 'disabled'}>${ic('trash')}Supprimer</button>
       <button class="btn sm primary" data-act="sel-mode">Terminer</button></div>` : '';
   return `<div class="page">
-    ${head('Artistes', `Ta base d’artistes : tous ceux que tu suis, proposés pour ${esc(edition())} ou non`, `${A.length ? `<button class="btn ${S.sel ? 'on' : ''}" data-act="sel-mode">${ic('checksq')}${S.sel ? 'Quitter la sélection' : 'Sélectionner'}</button>` : ''}<button class="btn" data-act="export-menu">${ic('download')}Exporter</button><button class="btn primary" data-act="new-artist">${ic('plus')}Ajouter un artiste</button>`)}
+    ${head(`Artistes <span class="h-n">${A.length}</span>`, '', `${A.length ? `<button class="btn ghost ${S.sel ? 'on' : ''}" data-act="sel-mode">${ic('checksq')}${S.sel ? 'Quitter la sélection' : 'Sélectionner'}</button>` : ''}<button class="btn ghost" data-act="export-menu">${ic('download')}Exporter</button><button class="btn primary" data-act="new-artist">${ic('plus')}Ajouter</button>`)}
     ${A.length ? toolbar + filters + selbar + resbar : ''}${body}</div>`;
 }
 
@@ -485,7 +557,7 @@ function applyEnrich(p) {
   const pop = Object.fromEntries(Object.entries(p.pop || {}).filter(([, v]) => v != null));
   if (Object.keys(pop).length) { a.popularity = { ...(a.popularity || {}), ...pop, updatedAt: new Date().toISOString() }; if (pop.spotify != null) a.listeners = pop.spotify; changed = true; }
   if (changed || (p.notes || []).length) {
-    a.notes = (a.notes ? a.notes + '\n' : '') + `[Enrichissement ${fmtDate(new Date())}] ${(p.sources || []).join(', ') || 'aucune source'}${(p.notes || []).length ? ' · ' + p.notes.join(' · ') : ''}`;
+    logTo(a, `Compléter : ${(p.sources || []).join(', ') || 'aucune source'}${(p.notes || []).length ? ' · ' + p.notes.join(' · ') : ''}`);
     a.updatedAt = new Date().toISOString();
   }
   return changed;
@@ -511,7 +583,7 @@ window.bv.enrich.on((ch, d) => {
       <ul style="margin:0 0 12px;padding-left:20px;line-height:1.7">${src}</ul>
       ${ENR.errors ? `<div class="callout bad" style="margin-bottom:10px">${ENR.errors} erreurs${ENR.firstError ? ' : ' + esc(ENR.firstError) : ''}</div>` : ''}
       ${artists().some((a) => a.suggest) ? `<div class="callout" style="margin-bottom:10px"><b>${artists().filter((a) => a.suggest).length}</b> fiches ont une suggestion d'origine ou de style différente de ce qui était saisi : filtre « Suggestions d'origine ou de style » dans l'onglet Artistes pour les valider une par une.</div>` : ''}
-      <p class="muted" style="margin:0;font-size:13px;line-height:1.5">Chaque fiche a une ligne « [Enrichissement …] » dans ses notes internes avec les sources utilisées et ce qui est à vérifier (homonymes écartés, correspondances par nom).</p>`,
+      <p class="muted" style="margin:0;font-size:13px;line-height:1.5">Le détail (sources utilisées, homonymes écartés) est dans l'onglet « Activité » de chaque fiche.</p>`,
       foot: '<button class="btn primary" data-enr-ok>Voir les artistes par popularité</button>',
       onMount: (w, close) => { w.querySelector('[data-enr-ok]').onclick = () => { close(); go('artists', { filters: { styles: [], status: '', via: '', q: '', country: '', minPrio: 0, period: '', pop: '', sort: 'popularity' } }); }; } });
   }
@@ -526,39 +598,105 @@ function linkKeyR(u) {
 
 // ---------- ajouter un artiste : recherche sur internet ----------
 const SRC = { spotify: ['Spotify', 'spotify'], instagram: ['Instagram', 'instagram'], soundcloud: ['SoundCloud', 'soundcloud'], deezer: ['Deezer', 'music'] };
-function addArtistDialog(proposeDefault = false) {
-  let results = {}, picked = {}, query = '';
+function addArtistDialog(proposeDefault = false, q0 = '') {
+  let results = {}, picked = {}, query = '', looking = false, tab = '';
+  // IA (clé OpenAI d'Orbiz) : retrouve l'artiste cherché à partir du nom, en privilégiant la scène suisse
+  let ai = null, aiPick = null; // ai = { loading } | { error } | { candidates }
+  const aiCtx = (q) => {
+    const A = artists(), cnt = (f) => Object.entries(A.reduce((m, a) => (f(a).forEach((v) => v && (m[v] = (m[v] || 0) + 1)), m), {})).sort((x, y) => y[1] - x[1]).slice(0, 8).map(([k]) => k);
+    return { festival: edition(), styles_frequents: cnt((a) => a.styles), pays_frequents: cnt((a) => [a.country]), villes_frequentes: cnt((a) => [a.city]),
+      deja_dans_la_base: local(q).map((a) => [a.name, origin(a)].filter(Boolean).join(' · ')) };
+  };
+  const urlKey = (u) => linkKeyR(u) || String(u || '').toLowerCase().replace(/\/+$/, '');
+  // choisir un candidat IA coche aussi ses profils Spotify / Instagram / SoundCloud
+  const pickAi = (i) => {
+    const c = ai && ai.candidates && ai.candidates[i];
+    if (aiPick === i || !c) { aiPick = null; return; }
+    aiPick = i;
+    ['spotify', 'instagram', 'soundcloud'].forEach((k) => {
+      const u = c.links && c.links[k]; if (!u) return;
+      const j = (results[k] || []).findIndex((x) => urlKey(x.url) === urlKey(u));
+      if (j >= 0) picked[k] = j; else delete picked[k];
+    });
+  };
+  const confPill = (c) => `<span class="pill ${{ haute: 'st-confirme', moyenne: 'st-negociation', faible: 'st-refuse' }[c.confidence] || 'st-proposition'}">${esc({ haute: 'Très probable', moyenne: 'Possible', faible: 'Peu probable' }[c.confidence] || '?')}</span>`;
+  const linkIcons = (L) => Object.entries(L || {}).filter(([, u]) => u).map(([k, u]) => `<a href="#" class="li" data-act="open-url" data-url="${esc(u)}" title="${esc(k)}">${ic({ spotify: 'spotify', instagram: 'instagram', soundcloud: 'soundcloud', youtube: 'youtube', facebook: 'facebook', tiktok: 'tiktok' }[k] || 'globe')}</a>`).join('');
+  const aiCard = (c, i) => `<div class="lk ai ${i === 0 ? 'top' : ''} ${aiPick === i ? 'sel' : ''}" data-ai="${i}">
+      <div class="tx"><div class="t1"><b>${esc(c.name || '')}</b>${confPill(c)}</div>
+        <span>${esc([[c.city, c.country].filter(Boolean).join(', '), (c.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · '))}</span>
+        ${c.description ? `<p>${esc(c.description)}</p>` : ''}<div class="lis">${linkIcons(c.links)}</div></div>
+      <span class="ck">${ic('check')}</span></div>`;
+  const drawAi = () => {
+    if (!ai) return '';
+    const h = `<div class="lk-h">${ic('sparkle')}Meilleure correspondance<span class="muted">· IA, scène suisse en priorité</span></div>`;
+    if (ai.loading) return `<div class="lk-grp">${h}<div class="lk skel"><div class="tx"><i></i><i></i><i></i></div><span class="muted">Recherche en cours…</span></div></div>`;
+    if (ai.error) return `<div class="lk-grp">${h}<div class="callout">${esc(ai.error)}</div></div>`;
+    if (!ai.candidates.length) return `<div class="lk-grp">${h}<p class="muted" style="margin:2px 0">Aucun artiste trouvé à ce nom.</p></div>`;
+    return `<div class="lk-grp">${h}${ai.candidates.map(aiCard).join('')}</div>`;
+  };
   const local = (q) => { const n = norm(q); return n.length < 2 ? [] : artists().filter((a) => norm(a.name).includes(n) || n.includes(norm(a.name))).slice(0, 5); };
   const card = (src, x, i) => `<div class="lk ${picked[src] === i ? 'sel' : ''}" data-src="${src}" data-i="${i}">
       <div class="av" style='background:${x.img ? `url("${String(x.img).replace(/"/g, '%22')}") center/cover` : 'var(--surface-3)'}'>${x.img ? '' : esc(initials(x.name))}</div>
-      <div class="tx"><b>${esc(x.name)}</b><span>${x.stat != null ? `${nf.format(x.stat)} ${x.statLabel}` : ''}${x.handle ? ` · @${esc(x.handle)}` : ''}${x.note ? ` · ${esc(x.note)}` : ''}</span></div>
-      <a href="#" data-act="open-url" data-url="${esc(x.url)}" title="Ouvrir">${ic('ext')}</a><span class="ck">${ic('check')}</span></div>`;
+      <div class="tx"><b>${esc(x.name)}${/^IA/.test(x.note || '') ? ' <span class="tag ia">IA</span>' : ''}</b><span>${[x.stat != null ? `${nf.format(x.stat)} ${x.statLabel}` : '', x.handle ? '@' + esc(x.handle) : '', esc(String(x.note || '').replace(/^IA( · )?/, ''))].filter(Boolean).join(' · ')}</span></div>
+      <a href="#" class="li" data-act="open-url" data-url="${esc(x.url)}" title="Ouvrir le profil">${ic('ext')}</a><span class="ck">${ic('check')}</span></div>`;
   const drawResults = (w) => {
     const L = local(query);
-    const any = Object.values(results).some((v) => v && v.length);
-    $('#lk-res', w).innerHTML = (L.length ? `<div class="lk-grp"><h4>Déjà dans ta base</h4>${L.map((a) => `<div class="lk" data-open="${a.id}">${avatar(a)}<div class="tx"><b>${esc(a.name)}</b><span>${esc([a.styles.join(', '), origin(a)].filter(Boolean).join(' · ') || 'fiche existante')}</span></div><span class="pill st-contacte">Ouvrir</span></div>`).join('')}</div>` : '')
-      + Object.entries(SRC).map(([k, [label, icon]]) => (results[k] && results[k].length ? `<div class="lk-grp"><h4>${ic(icon)}${label} <span class="muted">· clique pour sélectionner</span></h4>${results[k].map((x, i) => card(k, x, i)).join('')}</div>` : '')).join('')
-      + (query && !any && !L.length && !$('#lk-load', w).innerHTML ? `<p class="muted">Rien trouvé en ligne pour « ${esc(query)} ». Tu peux créer la fiche à la main.</p>` : '');
-    const n = Object.keys(picked).length;
-    $('#lk-go', w).disabled = !n; $('#lk-go', w).innerHTML = `${ic('check')}Créer la fiche${n ? ` (${n} source${n > 1 ? 's' : ''})` : ''}`;
+    const srcs = Object.keys(SRC).filter((k) => results[k] && results[k].length);
+    if (!srcs.includes(tab)) tab = srcs[0] || '';
+    const any = srcs.length > 0;
+    const profiles = any || looking ? `<div class="lk-grp"><div class="lk-h">${ic('users')}Profils trouvés${looking ? '<span class="spin sm"></span>' : ''}</div>
+        ${any ? `<div class="lk-tabs">${srcs.map((k) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${ic(SRC[k][1])}${SRC[k][0]}<span class="n">${results[k].length}</span>${picked[k] != null ? `<span class="okd">${ic('check')}</span>` : ''}</button>`).join('')}</div>
+        ${results[tab].map((x, i) => card(tab, x, i)).join('')}` : `<div class="lk skel"><div class="tx"><i></i><i></i></div></div>`}</div>` : '';
+    $('#lk-res', w).innerHTML = !query ? `<div class="lk-intro">${ic('search')}<p>Tape un nom (même approximatif) ou colle un lien Spotify, Instagram ou SoundCloud.<br><span class="muted">L'IA retrouve l'artiste que tu cherches, la fiche est préremplie : tu vérifies avant d'enregistrer.</span></p></div>`
+      : (L.length ? `<div class="lk-grp"><div class="lk-h">${ic('archive')}Déjà dans ta base</div>${L.map((a) => `<div class="lk" data-open="${a.id}">${avatar(a, 'sm')}<div class="tx"><b>${esc(a.name)}</b><span>${esc([a.styles.join(', '), origin(a)].filter(Boolean).join(' · ') || 'fiche existante')}</span></div><span class="btn sm">Ouvrir</span></div>`).join('')}</div>` : '')
+        + drawAi() + profiles
+        + (!any && !looking && !L.length && !(ai && (ai.loading || (ai.candidates && ai.candidates.length))) ? `<p class="muted">Rien trouvé pour « ${esc(query)} ». Tu peux créer la fiche à la main.</p>` : '');
+    const chosen = [...(aiPick != null ? [ai.candidates[aiPick].name + ' (IA)'] : []), ...Object.keys(picked).map((k) => SRC[k][0])];
+    $('#lk-sum', w).innerHTML = chosen.length ? `${ic('check')}${esc(chosen.join(' · '))}` : '';
+    $('#lk-go', w).disabled = !chosen.length;
   };
   modal({ title: 'Ajouter un artiste', wide: true,
-    body: `<div class="lk-bar"><div class="search" style="flex:1">${ic('search')}<input id="lk-q" style="width:100%" placeholder="Nom de l'artiste, ou colle un lien Spotify / Instagram / SoundCloud"></div><button class="btn primary" id="lk-s">Rechercher</button></div>
-      <div id="lk-load" style="margin:12px 0 0"></div><div id="lk-res" style="max-height:56vh;overflow:auto;margin-top:8px"><p class="muted" style="margin:6px 0">L'app cherche l'artiste sur Spotify, Instagram, SoundCloud et Deezer, puis pré-remplit la fiche (photo, liens, auditeurs, abonnés). Tu vérifies avant d'enregistrer.</p></div>`,
-    foot: `<button class="btn" id="lk-blank">${ic('edit')}Fiche vide</button><span class="sp"></span><button class="btn primary" id="lk-go" disabled>${ic('check')}Créer la fiche</button>`,
+    body: `<div class="lk-bar"><div class="search big grow">${ic('search')}<input id="lk-q" placeholder="Nom de l'artiste ou lien Spotify / Instagram / SoundCloud"></div><button class="btn primary" id="lk-s">Rechercher</button></div>
+      <div id="lk-load"></div><div id="lk-res" class="lk-res"></div>`,
+    foot: `<button class="btn ghost" id="lk-blank">${ic('edit')}Fiche vide</button><span class="lk-sum" id="lk-sum"></span><span class="sp"></span><button class="btn primary" id="lk-go" disabled>Créer la fiche</button>`,
     onMount: (w, close) => {
-      const q = $('#lk-q', w); q.focus();
+      const q = $('#lk-q', w); q.value = q0; q.focus();
       const search = async () => {
         query = q.value.trim(); if (!query) return;
-        results = {}; picked = {};
-        $('#lk-load', w).innerHTML = `<div class="muted" style="display:flex;gap:8px;align-items:center"><span class="spin" style="width:14px;height:14px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite"></span>Recherche de « ${esc(query)} » sur Spotify, Instagram, SoundCloud et Deezer…</div>`;
+        results = {}; picked = {}; aiPick = null;
+        const q0 = query;
+        ai = { loading: true };
+        // l'IA tourne en parallèle (elle prend plus de temps) ; ses profils sont ensuite ajoutés en tête des listes
+        window.bv.aiFindArtist(q0, aiCtx(q0)).then(async (r) => {
+          if (q0 !== query) return;
+          ai = r && !r.error ? { candidates: (r.candidates || []).slice(0, 3) } : { error: (r && r.error) || 'Recherche IA impossible.' };
+          drawResults(w);
+          if (!ai.candidates || !ai.candidates.length) return;
+          const urls = [...new Set(ai.candidates.flatMap((c) => ['spotify', 'instagram', 'soundcloud'].map((k) => c.links && c.links[k]).filter(Boolean)))];
+          const got = await Promise.all(urls.map((u) => window.bv.lookupArtist(u).catch(() => null)));
+          if (q0 !== query) return;
+          // profils cités par l'IA en tête (en gardant les choix déjà faits)
+          const keep = Object.fromEntries(Object.entries(picked).map(([k, i]) => [k, results[k] && results[k][i] && urlKey(results[k][i].url)]));
+          got.forEach((g) => g && ['spotify', 'instagram', 'soundcloud'].forEach((k) => (g[k] || []).forEach((x) => {
+            const L0 = (results[k] || []).filter((y) => urlKey(y.url) !== urlKey(x.url));
+            results[k] = [{ ...x, note: ['IA', x.note].filter(Boolean).join(' · ') }, ...L0];
+          })));
+          Object.entries(keep).forEach(([k, u]) => { const j = (results[k] || []).findIndex((x) => urlKey(x.url) === u); if (j >= 0) picked[k] = j; else delete picked[k]; });
+          if (ai.candidates[0].confidence === 'haute' && aiPick == null) { picked = {}; pickAi(0); }
+          else if (aiPick != null) { const i = aiPick; aiPick = null; pickAi(i); }
+          drawResults(w);
+        });
+        looking = true; $('#lk-load', w).innerHTML = '';
         drawResults(w);
         const r = await window.bv.lookupArtist(query);
         if (query !== q.value.trim()) return;
-        $('#lk-load', w).innerHTML = r && r.error ? `<div class="callout bad">${esc(r.error)}</div>` : '';
-        results = r && !r.error ? r : {};
+        looking = false;
+        $('#lk-load', w).innerHTML = r && r.error ? `<div class="callout bad" style="margin-top:10px">${esc(r.error)}</div>` : '';
+        // garde les profils IA déjà arrivés (en tête)
+        if (r && !r.error) Object.entries(r).forEach(([k, L]) => { const ai0 = (results[k] || []).filter((x) => /^IA/.test(x.note || '')); results[k] = Array.isArray(L) ? [...ai0, ...L.filter((x) => !ai0.some((y) => urlKey(y.url) === urlKey(x.url)))] : L; });
+        if (aiPick != null) { const i = aiPick; aiPick = null; picked = {}; pickAi(i); }
         // présélection : le résultat au nom identique de chaque réseau
-        Object.entries(results).forEach(([k, L]) => { const i = (L || []).findIndex((x) => (norm(x.name) === norm(query) || norm(x.handle || '').startsWith(norm(query))) && (x.stat || 0) >= 50); if (i >= 0 && k !== 'deezer') picked[k] = i; });
+        if (aiPick == null) Object.entries(results).forEach(([k, L]) => { if (!Array.isArray(L) || picked[k] != null) return; const i = (L || []).findIndex((x) => (norm(x.name) === norm(query) || norm(x.handle || '').startsWith(norm(query))) && (x.stat || 0) >= 50); if (i >= 0 && k !== 'deezer') picked[k] = i; });
         drawResults(w);
       };
       $('#lk-s', w).onclick = search;
@@ -566,12 +704,16 @@ function addArtistDialog(proposeDefault = false) {
       $('#lk-res', w).onclick = (e) => {
         if (e.target.closest('[data-act="open-url"]')) return;
         const o = e.target.closest('[data-open]'); if (o) { close(); return openArtist(o.dataset.open); }
+        const tb = e.target.closest('[data-tab]'); if (tb) { tab = tb.dataset.tab; return drawResults(w); }
+        const ca = e.target.closest('[data-ai]'); if (ca) { pickAi(+ca.dataset.ai); return drawResults(w); }
         const c = e.target.closest('[data-src]'); if (!c) return;
         const k = c.dataset.src, i = +c.dataset.i;
         if (picked[k] === i) delete picked[k]; else picked[k] = i;
         drawResults(w);
       };
       $('#lk-blank', w).onclick = () => { close(); newArtist({ name: q.value.trim() }, null, proposeDefault); };
+      drawResults(w);
+      if (q0) search();
       $('#lk-go', w).onclick = async () => {
         const sel = Object.fromEntries(Object.entries(picked).map(([k, i]) => [k, results[k][i]]));
         const btn = $('#lk-go', w); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Préparation de la fiche…';
@@ -583,17 +725,20 @@ function addArtistDialog(proposeDefault = false) {
         const selKeys = new Set(Object.values(sel).map((x) => linkKeyR(x.url)).filter(Boolean));
         const ex0 = results.extra || {};
         const ex = Object.values(ex0.links || {}).some((u) => selKeys.has(linkKeyR(u))) ? ex0 : {};
-        const genres = [...((sel.spotify && sel.spotify.genres) || []), ...(ex.genres || [])];
+        const aic = aiPick != null && ai && ai.candidates ? ai.candidates[aiPick] : null;
+        const genres = [...new Set([...((sel.spotify && sel.spotify.genres) || []), ...(ex.genres || []), ...((aic && aic.genres) || [])])];
         if (sel.instagram) pop.instagram = sel.instagram.stat || 0;
         if (sel.soundcloud) pop.soundcloud = sel.soundcloud.stat || 0;
         const prefill = {
-          name: (first && first.name) || query, photo: typeof photo === 'string' ? photo : '',
+          name: (aic && aic.name) || (first && first.name) || query, photo: typeof photo === 'string' ? photo : '',
           links: { spotify: sel.spotify ? sel.spotify.url : '', instagram: sel.instagram ? sel.instagram.url : '', soundcloud: sel.soundcloud ? sel.soundcloud.url : '', website: !sel.spotify && sel.deezer ? sel.deezer.url : '',
-            ...Object.fromEntries(Object.entries(ex.links || {}).filter(([k, v]) => v && !(sel[k]))) },
+            ...Object.fromEntries(Object.entries(ex.links || {}).filter(([k, v]) => v && !(sel[k]))),
+            ...Object.fromEntries(Object.entries((aic && aic.links) || {}).filter(([k, v]) => v && !sel[k] && k in blankArtist().links)) },
           listeners: pop.spotify ?? null, popularity: pop, foundVia: 'Repéré sur le web / réseaux',
-          styles: genresToStyles(genres), country: ex.country || '', genres,
+          styles: genresToStyles(genres), country: (aic && aic.country) || ex.country || '', city: (aic && aic.city) || '', genres,
           bio: sel.soundcloud && sel.soundcloud.desc ? sel.soundcloud.desc.replace(/\s+/g, ' ').trim().slice(0, 400) : '',
-          notes: `Fiche créée depuis la recherche (${Object.keys(sel).map((k) => SRC[k][0]).join(', ')}) le ${fmtDate(new Date())}.`,
+          notes: '',
+          log: [{ d: new Date().toISOString(), t: `Fiche créée depuis la recherche (${[...(aic ? ['IA'] : []), ...Object.keys(sel).map((k) => SRC[k][0])].join(', ')})${aic && aic.description ? ` · IA : ${aic.description}` : ''}` }],
         };
         const dup = artists().find((a) => norm(a.name) === norm(prefill.name));
         if (dup) { close(); toast(`« ${dup.name} » est déjà dans ta base`, { action: 'Ouvrir', onAction: () => openArtist(dup.id) }); return; }
@@ -650,7 +795,7 @@ function setStatus(a, st) {
 
 // ---------- fiche artiste (tiroir) ----------
 function openArtist(id, edit = false) {
-  if (!S.drawer || S.drawer.id !== id) { S.openSecs.clear(); S.player = null; }
+  if (!S.drawer || S.drawer.id !== id) { S.openSecs.clear(); S.player = null; S.dtab = 'apercu'; }
   S.drawer = { id, edit };
   if (edit) S.drawer.copy = JSON.parse(JSON.stringify(byId(id)));
   refreshDrawer();
@@ -678,6 +823,7 @@ function refreshDrawer() {
   if (!S.drawer.edit && dr.dataset.id === a.id && pl && pl.dataset.src === ((curPlayer(a) || {}).src || '')) {
     const db = $('.db', dr), sc = db.scrollTop;
     $('#dv-head', dr).outerHTML = drawerHead(a); $('#dv-a', dr).innerHTML = drawerA(a); $('#dv-b', dr).innerHTML = drawerB(a);
+    pl.hidden = S.dtab !== 'apercu' || !pl.dataset.src;
     db.scrollTop = sc; return;
   }
   dr.dataset.id = S.drawer.edit ? '' : a.id;
@@ -712,16 +858,21 @@ function curPlayer(a) {
 }
 function drawerPlayer(a) {
   const L = playersOf(a), p = curPlayer(a);
-  if (!p) return `<div id="dv-player" data-src=""></div>`;
-  return `<div id="dv-player" class="sec" data-src="${esc(p.src)}"><h3>${ic('music')}Écouter<span class="sp"></span>${L.length > 1 ? `<span class="seg">${L.map((x) => `<button class="${x.k === p.k ? 'on' : ''}" data-act="player" data-k="${x.k}">${ic(x.icon)}${x.l}</button>`).join('')}</span>` : ''}</h3>
+  if (!p) return `<div id="dv-player" data-src="" hidden></div>`;
+  return `<div id="dv-player" class="sec" data-src="${esc(p.src)}" ${S.dtab !== 'apercu' ? 'hidden' : ''}><h3>${ic('music')}Écouter<span class="sp"></span>${L.length > 1 ? `<span class="seg">${L.map((x) => `<button class="${x.k === p.k ? 'on' : ''}" data-act="player" data-k="${x.k}">${ic(x.icon)}${x.l}</button>`).join('')}</span>` : ''}</h3>
     <div class="player"><iframe src="${esc(p.src)}" style="height:${p.h}px" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe></div></div>`;
 }
 function drawerHead(a) {
-  return `<div class="dh" id="dv-head" style='background:${bgOf(a)}'>
-    <div class="x"><button class="btn sm" data-act="enrich-one" title="Compléter liens, photo, styles et popularité (Spotify, Wikidata…)">${ic('refresh')}Compléter</button><button class="btn sm" data-act="ask-artist" data-id="${a.id}">${ic('sparkle')}Orbiz</button><button class="btn sm" data-act="edit-artist">${ic('edit')}Modifier</button><button class="btn sm icon" data-act="close-drawer">${ic('x')}</button></div>
-    <div><h2>${esc(a.name)}</h2>
-      <div class="or">${origin(a) ? `<span>${ic('pin')}${esc(origin(a))}</span>` : ''}${a.formation ? `<span>${ic('users')}${esc(a.formation)}</span>` : ''}${a.listeners ? `<span>${ic('spotify')}${nf.format(a.listeners)} auditeurs/mois</span>` : ''}</div>
-      <div class="tg">${popTag(a)}${a.styles.map((s) => `<span class="tag"><span class="dot" style="background:${styleColor(s)}"></span>${esc(s)}</span>`).join('')}</div></div>
+  const nb = a.messages.length + (window.Mail ? Mail.mailsForArtist(a).length : 0);
+  const meta = [origin(a) && `${ic('pin')}${esc(origin(a))}`, a.formation && `${ic('users')}${esc(a.formation)}`, a.listeners && `${ic('spotify')}${nf.format(a.listeners)} auditeurs/mois`].filter(Boolean);
+  return `<div id="dv-head" class="dh2">
+    <div class="dh2-top">
+      <div class="dh2-av" style='background:${bgOf(a)}'>${a.photo ? '' : esc(initials(a.name))}</div>
+      <div class="dh2-tx"><h2>${esc(a.name)}</h2>${meta.length ? `<div class="or">${meta.map((m) => `<span>${m}</span>`).join('')}</div>` : ''}
+        <div class="tg">${popTag(a)}${a.styles.map(styleTag).join('')}</div></div>
+      <div class="dh2-x"><button class="btn sm ghost icon" data-act="enrich-one" title="Compléter automatiquement (liens, photo, styles, popularité)">${ic('refresh')}</button><button class="btn sm ghost icon" data-act="ask-artist" data-id="${a.id}" title="Demander à Orbiz">${ic('sparkle')}</button><button class="btn sm" data-act="edit-artist">${ic('edit')}Modifier</button><button class="btn sm ghost icon" data-act="close-drawer" title="Fermer (Échap)">${ic('x')}</button></div>
+    </div>
+    <div class="dtabs">${[['apercu', 'Aperçu'], ['booking', 'Booking', nb], ['activite', 'Activité', a.history.length + (a.log || []).length]].map(([k, l, n]) => `<button class="${S.dtab === k ? 'on' : ''}" data-act="dtab" data-t="${k}">${l}${n ? `<span class="n">${n}</span>` : ''}</button>`).join('')}</div>
   </div>`;
 }
 // barre de statut + suggestion (au-dessus du lecteur)
@@ -734,50 +885,57 @@ function drawerA(a) {
         <span class="muted">(actuellement : ${esc([a.city, a.country].filter(Boolean).join(', ') || '—')}${a.suggest.styles ? ' · ' + esc(a.styles.join(', ') || '—') : ''})</span></span>
         <button class="btn sm primary" data-act="sugg-apply">Appliquer</button><button class="btn sm" data-act="sugg-ignore">Ignorer</button></div>` : ''}`;
 }
-// le reste : présentation, l'essentiel, puis les détails repliés (messages, mails, historique…)
+// contenu de l'onglet choisi
 function drawerB(a) {
   const f = a.fee || {};
-  const inc = Object.entries({ hebergement: 'Hébergement', transport: 'Transport', catering: 'Catering', technique: 'Technique' }).filter(([k]) => f.includes && f.includes[k]).map(([, l]) => `<span class="tag">${ic('check')}${l} à notre charge</span>`).join('');
   const chf = feeCHF(a), p = popOf(a), d = a.popularity || {};
-  const mails = Mail.mailsForArtist(a);
-  const links = [linkBtn(a.links.spotify, 'spotify', 'Spotify'), linkBtn(a.links.youtube, 'youtube', 'YouTube'), linkBtn(a.links.soundcloud, 'soundcloud', /bandcamp/i.test(a.links.soundcloud || '') ? 'Bandcamp' : 'SoundCloud'), linkBtn(a.links.instagram, 'instagram', 'Instagram'), linkBtn(a.links.tiktok, 'tiktok', 'TikTok'), linkBtn(a.links.facebook, 'facebook', 'Facebook'), linkBtn(a.links.website, 'globe', 'Site / EPK')].join('');
   const fact = (l, v, span = 1) => `<div class="fact" ${span > 1 ? `style="grid-column:span ${span}"` : ''}><div class="l">${l}</div><div class="v">${v || '<span class="muted" style="font-weight:400">—</span>'}</div></div>`;
-  const fold = (k, title, n, body) => `<details class="fold" data-sec="${k}" ${S.openSecs.has(k) ? 'open' : ''}><summary>${title}${n != null ? `<span class="n">${n}</span>` : ''}</summary><div class="fb">${body}</div></details>`;
   const contact = [a.contact.agency, a.contact.name].filter(Boolean).join(' · ');
+  const contactHtml = (contact ? esc(contact) : '') + (a.contact.email ? `${contact ? '<br>' : ''}<a href="#" data-act="write-artist" data-id="${a.id}" style="font-weight:500">${esc(a.contact.email)}</a>` : '') + (a.contact.phone ? `<br><a href="#" data-act="open-url" data-url="tel:${esc(a.contact.phone)}" style="font-weight:500">${esc(a.contact.phone)}</a>` : '');
+  if (S.dtab === 'booking') {
+    const inc = Object.entries({ hebergement: 'Hébergement', transport: 'Transport', catering: 'Catering', technique: 'Technique' }).filter(([k]) => f.includes && f.includes[k]).map(([, l]) => `<span class="tag">${ic('check')}${l}</span>`).join('');
+    const mails = Mail.mailsForArtist(a);
+    return `
+    <div class="sec"><h3>Cachet & conditions</h3><div class="facts">
+      ${fact('Cachet', esc(feeText(a)) + (chf && f.currency !== 'CHF' ? `<div class="muted" style="font-size:11.5px;font-weight:400">≈ ${money(chf)}</div>` : ''))}
+      ${fact('À notre charge', inc || '', 2)}
+      ${f.notes ? fact('Remarques', esc(f.notes), 3) : ''}</div></div>
+    <div class="sec"><h3>Contact booking<span class="sp"></span>${a.contact.email ? `<button class="btn sm" data-act="write-artist" data-id="${a.id}">${ic('send')}Écrire</button>` : ''}</h3><div class="facts">
+      ${fact('Agence / contact', contact ? esc(contact) : '')}${fact('Email', a.contact.email ? `<a href="#" data-act="write-artist" data-id="${a.id}">${esc(a.contact.email)}</a>` : '')}${fact('Téléphone', a.contact.phone ? `<a href="#" data-act="open-url" data-url="tel:${esc(a.contact.phone)}">${esc(a.contact.phone)}</a>` : '')}
+      ${fact('Disponibilités', esc(a.availability), 3)}</div></div>
+    <div class="sec"><h3>Échanges mail<span class="n0">${mails.length || ''}</span></h3><div class="mlinks">${mails.length ? mails.slice(0, 20).map((m) => `<div class="ml" data-act="open-mail" data-uid="${m.uid}" data-folder="${esc(m.folder || 'INBOX')}">${ic(m.folder && m.folder !== 'INBOX' ? 'send' : 'mail')}<div class="tx"><b>${esc(m.subject)}</b><span>${esc((m.from && (m.from.name || m.from.address)) || '')} · ${fmtDate(m.date)}${m.manual ? ' · lié manuellement' : ''}</span></div>${m.seen === false ? '<span class="pill st-contacte">Non lu</span>' : ''}</div>`).join('')
+      : `<p class="muted" style="margin:0">Aucun mail. Ceux venant de l'adresse de contact ou mentionnant « ${esc(a.name)} » apparaissent ici.</p>`}</div></div>
+    ${a.messages.length ? `<div class="sec"><h3>Messages reçus<span class="n0">${a.messages.length}</span></h3>${a.messages.map((m, i) => `<details class="msg" ${i === 0 ? 'open' : ''}><summary><b>${esc(m.source || 'Message')}</b><span class="muted"> · ${esc(m.date || '')}${m.author ? ' · ' + esc(m.author) : ''}</span></summary>
+        <div class="msg-meta">${m.email ? `<a href="#" data-act="write-to" data-to="${esc(m.email)}" data-id="${a.id}">${ic('mail')}${esc(m.email)}</a>` : ''}${m.phone ? `<a href="#" data-act="open-url" data-url="tel:${esc(m.phone.replace(/\s/g, ''))}">${ic('phone')}${esc(m.phone)}</a>` : ''}</div>
+        <div class="msg-txt">${linkText(m.text)}</div></details>`).join('')}</div>` : ''}`;
+  }
+  if (S.dtab === 'activite') {
+    return `
+    <div class="sec"><h3>Historique</h3><div class="addnote" style="margin-top:0"><input id="hist-in" placeholder="Ajouter une étape (ex. « Appel avec l'agent, offre envoyée »)" data-enter="add-history"><button class="btn sm" data-act="add-history">Ajouter</button></div>
+      <div class="hist" style="margin-top:8px">${a.history.map((h, i) => `<div class="h"><span class="d">${fmtDate(h.d, { day: '2-digit', month: '2-digit', year: '2-digit' })}</span><span>${esc(h.t)}</span><span class="del" data-act="del-history" data-i="${i}" title="Supprimer">${ic('x')}</span></div>`).join('') || '<p class="muted">Rien pour l’instant.</p>'}</div></div>
+    <div class="sec"><h3>Journal automatique<span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">· recherche, IA, Compléter, imports</span></h3>
+      <div class="hist log">${(a.log || []).map((h) => `<div class="h"><span class="d">${esc(h.when || fmtDate(h.d, { day: '2-digit', month: '2-digit', year: '2-digit' }))}</span><span>${esc(h.t.replace(/^\[(Enrichissement|IA)[^\]]*\]\s*/, ''))}</span></div>`).join('') || '<p class="muted">Rien pour l’instant.</p>'}</div></div>
+    <div class="sec"><h3>Informations</h3><div class="facts">${fact('Proposé par / source', esc(a.source))}${fact('Trouvé via', a.foundVia ? `${ic(viaIcon(a.foundVia))} ${esc(a.foundVia)}` : '')}${fact('Origine', esc(origin(a)) + (a.originSource || a.citySource ? `<div class="muted" style="font-size:11.5px;font-weight:400">source : ${esc([...new Set([a.citySource, a.originSource].filter(Boolean))].join(', '))}</div>` : ''))}
+      ${a.genres && a.genres.length ? fact('Genres détectés', a.genres.map((g) => `<span class="tag" style="margin:2px 4px 2px 0;font-weight:500">${esc(g)}</span>`).join(''), 3) : ''}
+      ${fact('Ajouté le', fmtDate(a.createdAt))}${fact('Dernière modif.', fmtDate(a.updatedAt))}${fact('Tags', esc(a.tags.join(', ')))}</div></div>
+    <div class="sec danger-zone"><button class="btn sm danger" data-act="delete-artist">${ic('trash')}Supprimer cet artiste</button></div>`;
+  }
+  // Aperçu
+  const links = [linkBtn(a.links.spotify, 'spotify', 'Spotify'), linkBtn(a.links.youtube, 'youtube', 'YouTube'), linkBtn(a.links.soundcloud, 'soundcloud', /bandcamp/i.test(a.links.soundcloud || '') ? 'Bandcamp' : 'SoundCloud'), linkBtn(a.links.instagram, 'instagram', 'Instagram'), linkBtn(a.links.tiktok, 'tiktok', 'TikTok'), linkBtn(a.links.facebook, 'facebook', 'Facebook'), linkBtn(a.links.website, 'globe', 'Site')].join('');
   const tt = window.TT ? TT.placesText(a) : '';
-  const chip = (icon, label, v, unit) => (v != null ? `<span class="tag">${ic(icon)}${label} : <b>${nf.format(v)}</b> ${unit}</span>` : '');
+  const chip = (icon, label, v, unit) => (v != null ? `<span class="tag">${ic(icon)}${label} <b>${nf.format(v)}</b> ${unit}</span>` : '');
   return `
-    ${links ? `<div class="links" style="margin-top:12px">${links}</div>` : ''}
-    ${!playersOf(a).length ? `<p class="muted" style="margin:12px 0 0;font-size:13px">${ic('music')} Pas de lecteur : ajoute un lien Spotify, SoundCloud ou une vidéo YouTube (<a href="#" data-act="edit-artist">Modifier</a>) ou clique sur « Compléter ».</p>` : ''}
-    <div class="sec"><h3>Présentation</h3>${a.bio ? `<p class="bio">${esc(a.bio)}</p>` : `<p class="muted" style="margin:0">Pas encore de présentation. <a href="#" data-act="edit-artist">Ajouter</a> ou <a href="#" data-act="ask-artist" data-id="${a.id}">demander à Orbiz</a>.</p>`}</div>
+    ${links ? `<div class="links">${links}</div>` : `<p class="muted" style="margin:14px 0 0;font-size:13px">Aucun lien. <a href="#" data-act="enrich-one">Compléter automatiquement</a> ou <a href="#" data-act="edit-artist">ajouter à la main</a>.</p>`}
+    <div class="sec"><h3>Présentation</h3>${a.bio ? `<p class="bio">${esc(a.bio)}</p>` : `<p class="muted" style="margin:0">Pas encore de présentation. <a href="#" data-act="edit-artist">Ajouter</a> · <a href="#" data-act="ask-artist" data-id="${a.id}">demander à Orbiz</a></p>`}</div>
     <div class="sec"><h3>En bref</h3><div class="facts">
       ${fact('Cachet', esc(feeText(a)) + (chf && f.currency !== 'CHF' ? `<div class="muted" style="font-size:11.5px;font-weight:400">≈ ${money(chf)}</div>` : ''))}
       ${fact('Popularité', p ? `${esc(p.tier)} <span class="muted" style="font-weight:400">· ${p.score}/100</span>` : '')}
-      ${fact('Trouvé via', a.foundVia ? `<span style="display:inline-flex;gap:6px;align-items:center">${ic(viaIcon(a.foundVia))}${esc(a.foundVia)}</span>` : '')}
-      ${fact('Contact booking', (contact ? esc(contact) : '') + (a.contact.email ? `${contact ? '<br>' : ''}<a href="#" data-act="write-artist" data-id="${a.id}" style="font-weight:500">${esc(a.contact.email)}</a>` : '') + (a.contact.phone ? `<br><a href="#" data-act="open-url" data-url="tel:${esc(a.contact.phone)}" style="font-weight:500">${esc(a.contact.phone)}</a>` : ''), 2)}
-      ${fact('Disponibilités', esc(a.availability))}
+      ${fact('Contact', contactHtml)}
       ${tt ? fact('Timetable', tt, 3) : ''}
-    </div></div>
-    <div class="sec"><h3>Notes internes</h3>
-      <div class="field"><textarea id="notes-${a.id}" data-input="artist-notes" placeholder="Avis du comité, remarques, idées de créneau…" style="min-height:70px">${esc(a.notes)}</textarea></div></div>
-    <div class="sec folds">
-      ${a.messages.length ? fold('messages', `${ic('inbox')}Messages reçus`, a.messages.length, a.messages.map((m, i) => `<details class="msg" ${i === 0 ? 'open' : ''}><summary><b>${esc(m.source || 'Message')}</b><span class="muted"> · ${esc(m.date || '')}${m.author ? ' · ' + esc(m.author) : ''}</span></summary>
-        <div class="msg-meta">${m.email ? `<a href="#" data-act="write-to" data-to="${esc(m.email)}" data-id="${a.id}">${ic('mail')}${esc(m.email)}</a>` : ''}${m.phone ? `<a href="#" data-act="open-url" data-url="tel:${esc(m.phone.replace(/\s/g, ''))}">${ic('phone')}${esc(m.phone)}</a>` : ''}</div>
-        <div class="msg-txt">${linkText(m.text)}</div></details>`).join('')) : ''}
-      ${fold('mails', `${ic('mail')}Échanges mail`, mails.length, `<div class="mlinks">${mails.length ? mails.slice(0, 12).map((m) => `<div class="ml" data-act="open-mail" data-uid="${m.uid}" data-folder="${esc(m.folder || 'INBOX')}">${ic(m.folder && m.folder !== 'INBOX' ? 'send' : 'mail')}<div class="tx"><b>${esc(m.subject)}</b><span>${esc((m.from && (m.from.name || m.from.address)) || '')} · ${fmtDate(m.date)}${m.manual ? ' · lié manuellement' : ''}</span></div>${m.seen === false ? '<span class="pill st-contacte">Non lu</span>' : ''}</div>`).join('')
-        : `<p class="muted" style="margin:0">Aucun mail trouvé. Les mails venant de l'adresse de contact ou mentionnant « ${esc(a.name)} » apparaissent ici automatiquement.</p>`}</div>`)}
-      ${fold('fee', `${ic('money')}Cachet & conditions`, null, `<div class="fee-box"><div><div class="big">${esc(feeText(a)) || '<span class="muted" style="font-size:16px;font-weight:500">Non renseigné</span>'}</div>${chf && f.currency !== 'CHF' ? `<div class="conv">≈ ${money(chf)}${f.type === 'fourchette' && f.max ? ' (bas de fourchette)' : ''}</div>` : ''}</div><div class="inc">${inc}</div></div>${f.notes ? `<p class="bio" style="margin-top:10px;font-size:13.5px">${esc(f.notes)}</p>` : ''}`)}
-      ${fold('pop', `${ic('sparkle')}Popularité détaillée`, null, p ? `<div class="pop-box"><div class="pop-score"><b>${p.score}</b><span>/ 100</span></div><div style="flex:1;min-width:0"><div class="pop-tier">${esc(p.tier)} <span class="muted">· audience cumulée ≈ ${nf.format(p.R)}</span></div>
-        <div class="meter" style="margin:8px 0 10px"><i style="width:${p.score}%;background:var(--accent)"></i></div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px">${chip('spotify', 'Spotify', d.spotify, 'auditeurs/mois')}${chip('spotify', 'Spotify', d.spotifyFollowers, 'abonnés')}${d.spotifyPopularity != null ? `<span class="tag">${ic('spotify')}Indice Spotify : <b>${d.spotifyPopularity}</b>/100</span>` : ''}${chip('instagram', 'Instagram', d.instagram, 'abonnés')}${chip('soundcloud', 'SoundCloud', d.soundcloud, 'abonnés')}${chip('youtube', 'YouTube', d.youtube, 'abonnés')}${chip('music', 'Last.fm', d.lastfm, 'auditeurs')}</div>
-        ${d.note ? `<div class="muted" style="font-size:12px;margin-top:8px">${esc(d.note)}</div>` : ''}${d.updatedAt ? `<div class="muted" style="font-size:12px;margin-top:6px">mise à jour le ${fmtDate(d.updatedAt)}</div>` : ''}</div></div>` : `<p class="muted" style="margin:0">Pas encore de données (aucun compte Spotify, Instagram ou SoundCloud connu).</p>`)}
-      ${fold('more', `${ic('file')}Autres infos`, null, `<div class="facts">${fact('Proposé par / source', esc(a.source))}${fact('Origine', esc(origin(a)) + (a.originSource || a.citySource ? `<div class="muted" style="font-size:11.5px;font-weight:400">source : ${esc([...new Set([a.citySource, a.originSource].filter(Boolean))].join(', '))}</div>` : ''))}${fact('Formation', esc(a.formation))}
-        ${a.genres && a.genres.length ? fact('Genres détectés (profils en ligne)', a.genres.map((g) => `<span class="tag" style="margin:2px 4px 2px 0;font-weight:500">${esc(g)}</span>`).join(''), 3) : ''}
-        ${fact('Ajouté le', fmtDate(a.createdAt))}${fact('Dernière modif.', fmtDate(a.updatedAt))}${fact('Tags', esc(a.tags.join(', ')))}</div>`)}
-      ${fold('hist', `${ic('clock')}Historique`, a.history.length, `<div class="addnote" style="margin-top:0"><input id="hist-in" placeholder="Ajouter une étape (ex. « Appel avec l'agent, offre envoyée »)" data-enter="add-history"><button class="btn sm" data-act="add-history">Ajouter</button></div>
-        <div class="hist" style="margin-top:8px">${a.history.map((h, i) => `<div class="h"><span class="d">${fmtDate(h.d, { day: '2-digit', month: '2-digit', year: '2-digit' })}</span><span>${esc(h.t)}</span><span class="del" data-act="del-history" data-i="${i}" title="Supprimer">${ic('x')}</span></div>`).join('') || '<p class="muted">Rien pour l’instant.</p>'}</div>`)}
     </div>
-    <div class="sec" style="padding-top:24px"><button class="btn sm danger" data-act="delete-artist">${ic('trash')}Supprimer cet artiste</button></div>`;
+    ${p ? `<div class="pop-chips">${chip('spotify', 'Spotify', d.spotify, 'auditeurs/mois')}${chip('instagram', 'Instagram', d.instagram, 'abonnés')}${chip('soundcloud', 'SoundCloud', d.soundcloud, 'abonnés')}${chip('youtube', 'YouTube', d.youtube, 'abonnés')}</div>` : ''}</div>
+    <div class="sec"><h3>Notes</h3>
+      <div class="field"><textarea id="notes-${a.id}" data-input="artist-notes" placeholder="Avis du comité, remarques, idées de créneau…" style="min-height:80px">${esc(a.notes)}</textarea></div></div>`;
 }
 function drawerView(a) {
   return `${drawerHead(a)}<div class="db"><div id="dv-a">${drawerA(a)}</div>${drawerPlayer(a)}<div id="dv-b">${drawerB(a)}</div></div>`;
@@ -789,10 +947,11 @@ function drawerEdit(a) {
   const allStyles = [...new Set([...settings().styles, ...a.styles])];
   const inp = (name, label, val, cls = 'half', type = 'text', extra = '') => `<div class="field ${cls}"><label>${label}</label><input name="${name}" type="${type}" value="${esc(val ?? '')}" ${extra}></div>`;
   return `
-  <div class="dh" style='background:${bgOf(a)};min-height:120px'>
-    <div class="x"><button class="btn sm icon" data-act="cancel-edit">${ic('x')}</button></div>
-    <div><h2>${isNew ? 'Nouvel artiste' : 'Modifier ' + esc(a.name)}</h2></div>
-  </div>
+  <div class="dh2"><div class="dh2-top">
+    <div class="dh2-av" style='background:${bgOf(a)}'>${a.photo ? '' : esc(initials(a.name || '?'))}</div>
+    <div class="dh2-tx"><h2>${isNew ? 'Nouvel artiste' : esc(a.name)}</h2><div class="or"><span>${isNew ? 'Vérifie les informations avant d’enregistrer' : 'Modification de la fiche'}</span></div></div>
+    <div class="dh2-x"><button class="btn sm ghost icon" data-act="cancel-edit" title="Annuler">${ic('x')}</button></div>
+  </div></div>
   <form class="db" id="artist-form" autocomplete="off">
     <div class="form">
       <div class="field full"><label>Nom de scène *</label><input name="name" required value="${esc(a.name)}" placeholder="Nom de l'artiste ou du groupe"></div>
@@ -1126,6 +1285,7 @@ const ACT = {
   },
   'player': (el) => { const a = byId(S.drawer.id); S.player = { id: a.id, k: el.dataset.k }; const box = $('#dv-player'); if (box) box.outerHTML = drawerPlayer(a); },
   'close-drawer': () => closeDrawer(),
+  dtab: (el) => { S.dtab = el.dataset.t; refreshDrawer(); const db = $('#drawer .db'); if (db) db.scrollTop = 0; },
   'edit-artist': (el, e) => { e.preventDefault(); S.drawer.edit = true; S.drawer.copy = JSON.parse(JSON.stringify(byId(S.drawer.id))); refreshDrawer(); },
   'cancel-edit': () => { if (S.drawer.draft) closeDrawer(); else { S.drawer.edit = false; S.drawer.copy = null; refreshDrawer(); } },
   'set-status': (el) => { const a = byId(S.drawer.id); if (stOf(a) !== el.dataset.status) setStatus(a, el.dataset.status); refreshDrawer(); render(); },
@@ -1161,7 +1321,17 @@ const ACT = {
     window.bv.ask(`Regarde la fiche de l'artiste « ${a.name} » (id ${a.id}) avec irisprog__get_artist. Dis-moi ce que tu sais de cet artiste (origine, style, parcours, popularité), puis propose de compléter les champs vides de la fiche (présentation, origine, styles, liens) avec baleinev__update_artist. Signale ce dont tu n'es pas sûr.`, true)
       .then((r) => r && r.error && toast(r.error, { error: true }));
   },
-  layout: (el) => { S.layout = el.dataset.l; render(); },
+  layout: (el) => { S.layout = el.dataset.l; settings().layout = S.layout; save(); render(); },
+  'filters-toggle': () => { S.fOpen = !S.fOpen; render(); },
+  'clear-q': () => { S.f.q = ''; render(); },
+  unfilter: (el) => {
+    const k = el.dataset.k, v = el.dataset.v;
+    if (k === 'f-style') S.f.styles = S.f.styles.filter((x) => x !== v);
+    else if (k === 'f-status') S.f.status = ''; else if (k === 'f-via') S.f.via = ''; else if (k === 'f-country') S.f.country = '';
+    else if (k === 'f-prio') S.f.minPrio = 0; else if (k === 'f-period') { S.f.period = ''; S.f.from = ''; S.f.to = ''; } else if (k === 'f-pop') S.f.pop = ''; else if (k === 'f-sugg') S.f.sugg = false;
+    render();
+  },
+  palette: () => openPalette(),
   sort: (el) => { S.f.sort = el.dataset.sort; render(); },
   'toggle-style': (el) => { toggleIn(S.f.styles, el.dataset.style); render(); },
   'set-status-filter': (el) => { S.f.status = el.dataset.status; render(); },
@@ -1285,6 +1455,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && S.sel && S.view === 'artists' && !S.drawer && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); ACT['sel-all'](); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && ['artists', 'pipeline', 'proposals'].includes(S.view)) { e.preventDefault(); const q = $('#q') || $('#qp'); q && q.focus(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !S.drawer) { e.preventDefault(); addArtistDialog(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
 });
 
 // sections repliables de la fiche : on garde celles ouvertes quand la fiche se rafraîchit
@@ -1311,6 +1482,8 @@ window.addEventListener('DOMContentLoaded', async function init() {
     artists().forEach((a) => { if (a.status && a.status !== 'proposition') S.data.proposals.push({ id: uid(), artistId: a.id, edition: edition(), status: a.status, addedAt: a.updatedAt || new Date().toISOString() }); });
     save();
   }
+  if (settings().layout) S.layout = settings().layout;
+  if (migrateLogs()) save();
   const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.theme = settings().theme || (sysDark ? 'dark' : 'light');
   await Mail.init();

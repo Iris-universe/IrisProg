@@ -18,10 +18,27 @@ const KEYS: [&str; 5] = ["spotifyId", "spotifySecret", "lastfmKey", "discogsToke
 async fn sleep(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
+/// Limiteur de débit partagé par service (MusicBrainz, Discogs : 1 requête/s max), utilisable en parallèle :
+/// chaque appel réserve le prochain créneau libre puis attend son tour.
+async fn throttle(key: &'static str, ms: u64) {
+    static NEXT: Mutex<Option<HashMap<&'static str, Instant>>> = Mutex::new(None);
+    let wait = {
+        let mut g = NEXT.lock().unwrap();
+        let m = g.get_or_insert_with(HashMap::new);
+        let now = Instant::now();
+        let at = m.get(key).copied().filter(|t| *t > now).unwrap_or(now);
+        m.insert(key, at + Duration::from_millis(ms));
+        at.saturating_duration_since(now)
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+}
 /// norm + « the » en tête ignoré (comme sources.js)
 pub fn norm(s: &str) -> String {
     let t = s.trim();
-    let t = if t.len() > 4 && t[..4].eq_ignore_ascii_case("the ") { &t[4..] } else { t };
+    // get(..4) : pas de découpe au milieu d'un caractère accentué (« Mōrō », « Ōb… ») qui faisait planter Compléter
+    let t = match t.get(..4) { Some(h) if t.len() > 4 && h.eq_ignore_ascii_case("the ") => &t[4..], _ => t };
     http::norm(t)
 }
 fn s(v: &Value) -> &str {
@@ -82,7 +99,7 @@ async fn spotify_token() -> Result<Option<String>, String> {
         .header("Authorization", format!("Basic {}", STANDARD.encode(format!("{id}:{secret}"))))
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body("grant_type=client_credentials")
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(8))
         .send()
         .await
         .map_err(|e| format!("Spotify : {e}"))?;
@@ -121,7 +138,7 @@ async fn spotify_artist(id: &str) -> Result<Option<Value>, String> {
     Ok(sp_get(&format!("/artists/{id}")).await?.filter(|a| a["id"].is_string()).map(|a| sp_shape(&a)))
 }
 pub async fn spotify_monthly(id: &str) -> Option<u64> {
-    let h = get_text(&format!("https://open.spotify.com/artist/{id}"), BOT, 12000).await?;
+    let h = get_text(&format!("https://open.spotify.com/artist/{id}"), BOT, 8000).await?;
     let d = http::meta(&h, "og:description");
     cap1(r"([\d.,]+[KkMm]?) monthly listeners", &d).and_then(|m| num(&m))
 }
@@ -280,12 +297,14 @@ async fn discogs(name: &str) -> Option<Value> {
         return None;
     }
     let h = [("Authorization", format!("Discogs token={tok}"))];
+    throttle("discogs", 1100).await;
     let sj = get_json(&format!("https://api.discogs.com/database/search?type=artist&per_page=10&q={}", enc(name)), &h).await?;
     let n = norm(name);
     let ex: Vec<Value> = sj["results"].as_array().cloned().unwrap_or_default().into_iter().filter(|r| norm(&re(r"\s*\(\d+\)$").replace(s(&r["title"]), "")) == n).collect();
     if ex.len() != 1 {
         return if ex.len() > 1 { Some(json!({ "ambiguous": ex.len() })) } else { None };
     }
+    throttle("discogs", 1100).await;
     let a = get_json(&format!("https://api.discogs.com/artists/{}", ex[0]["id"]), &h).await?;
     let urls: Vec<String> = a["urls"].as_array().map(|l| l.iter().filter_map(|v| v.as_str()).map(String::from).collect()).unwrap_or_default();
     let f = |p: &str| {
@@ -342,13 +361,13 @@ async fn youtube_subs(url: &str) -> Option<u64> {
 // ------------------------------------------------------------ réseaux sans API (balises publiques)
 pub async fn ig_followers(url: &str) -> Option<u64> {
     let h = cap1(r"instagram\.com/([A-Za-z0-9_.]+)", url)?;
-    let page = get_text(&format!("https://www.instagram.com/{h}/"), BOT, 12000).await?;
+    let page = get_text(&format!("https://www.instagram.com/{h}/"), BOT, 8000).await?;
     let d = http::meta(&page, "og:description");
     cap1(r"^([\d.,]+[KkMm]?) Followers", &d).and_then(|m| num(&m))
 }
 async fn sc_followers(url: &str) -> Option<u64> {
     let h = cap1(r"soundcloud\.com/([A-Za-z0-9_-]+)", url)?;
-    let page = get_text(&format!("https://soundcloud.com/{h}"), BROWSER, 12000).await?;
+    let page = get_text(&format!("https://soundcloud.com/{h}"), BROWSER, 8000).await?;
     cap1(r#""followers_count":(\d+)"#, &page).and_then(|v| v.parse().ok())
 }
 
@@ -360,11 +379,11 @@ async fn sc_client_id(force: bool) -> Option<String> {
             return Some(c);
         }
     }
-    let h = get_text("https://soundcloud.com/discover", BROWSER, 12000).await?;
+    let h = get_text("https://soundcloud.com/discover", BROWSER, 8000).await?;
     let mut js: Vec<String> = re(r#"https://a-v2\.sndcdn\.com/assets/[^"]+\.js"#).find_iter(&h).map(|m| m.as_str().to_string()).collect();
     js.reverse();
     for u in js.iter().take(6) {
-        if let Some(t) = get_text(u, BROWSER, 12000).await {
+        if let Some(t) = get_text(u, BROWSER, 8000).await {
             if let Some(c) = cap1(r#"client_id:"([A-Za-z0-9]{32})""#, &t) {
                 *SC_CID.lock().unwrap() = Some(c.clone());
                 return Some(c);
@@ -402,7 +421,7 @@ async fn ra_query(query: &str) -> Option<Value> {
         .header("Content-Type", "application/json")
         .header("User-Agent", BROWSER)
         .header("Referer", "https://ra.co/")
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(8))
         .body(json!({ "query": query }).to_string())
         .send()
         .await
@@ -461,8 +480,8 @@ async fn mb_by_links(links: &Value) -> Option<String> {
         let mut seen = HashSet::new();
         variants.retain(|v| seen.insert(v.clone()));
         for v in variants {
+            throttle("musicbrainz", 1050).await;
             let j = get_json(&format!("https://musicbrainz.org/ws/2/url?resource={}&inc=artist-rels&fmt=json", enc(&v)), &[]).await;
-            sleep(1050).await;
             if let Some(id) = j.and_then(|j| j["relations"].as_array().and_then(|r| r.iter().find(|x| x["artist"].is_object()).map(|x| s(&x["artist"]["id"]).to_string()))) {
                 return Some(id);
             }
@@ -471,8 +490,8 @@ async fn mb_by_links(links: &Value) -> Option<String> {
     None
 }
 async fn mb_details(id: &str) -> Option<Value> {
+    throttle("musicbrainz", 1050).await;
     let j = get_json(&format!("https://musicbrainz.org/ws/2/artist/{id}?inc=genres+tags&fmt=json"), &[]).await;
-    sleep(1050).await;
     let j = j?;
     let area = s(&j["area"]["name"]);
     let begin = s(&j["begin-area"]["name"]);
@@ -735,7 +754,6 @@ pub async fn enrich_one(a: &Value, photos: bool) -> Value {
     }
     if st["discogs"] == json!(true) {
         let dg = discogs(s(&a["name"])).await;
-        sleep(1100).await;
         if let Some(dg) = dg.filter(|d| d["links"].is_object()) {
             if !anchored_by(&keys_of(&merge_links(&a_links, &Value::Object(links.clone()))), &dg["links"]) {
                 if link_values(&dg["links"]).iter().any(|v| !v.is_empty()) {
@@ -834,18 +852,32 @@ pub fn enrich_all(app: AppHandle, list: Vec<Value>) -> Value {
         let total = list.len();
         let _ = app.emit("enrich:progress", json!({ "done": 0, "total": total, "name": "Démarrage…", "status": st }));
         let (mut n, mut errors) = (0, 0);
-        for a in &list {
-            if STOP.load(Ordering::SeqCst) {
-                break;
-            }
-            let p = enrich_one(a, true).await;
+        // 6 artistes en parallèle ; les services limités (MusicBrainz, Discogs) passent par throttle()
+        use futures::stream::{self, StreamExt};
+        let mut jobs = stream::iter(list.iter().cloned())
+            .map(|a| async move {
+                if STOP.load(Ordering::SeqCst) {
+                    return None;
+                }
+                // une erreur sur un artiste (panic, délai) ne bloque plus toute la tâche
+                use futures::FutureExt;
+                let job = std::panic::AssertUnwindSafe(enrich_one(&a, true)).catch_unwind();
+                let p = match tokio::time::timeout(Duration::from_secs(90), job).await {
+                    Ok(Ok(p)) => p,
+                    Ok(Err(_)) => json!({ "id": a["id"], "error": "erreur interne sur cet artiste, ignoré", "notes": [], "sources": [] }),
+                    Err(_) => json!({ "id": a["id"], "error": "trop long, ignoré", "notes": [], "sources": [] }),
+                };
+                Some((a["name"].clone(), p))
+            })
+            .buffer_unordered(6);
+        while let Some(r) = jobs.next().await {
+            let Some((name, p)) = r else { continue };
             if p.get("error").is_some() {
                 errors += 1;
             }
             let _ = app.emit("enrich:patch", p);
             n += 1;
-            let _ = app.emit("enrich:progress", json!({ "done": n, "total": total, "name": a["name"] }));
-            sleep(if st["spotify"] == json!(true) { 150 } else { 400 }).await;
+            let _ = app.emit("enrich:progress", json!({ "done": n, "total": total, "name": name }));
         }
         let stopped = STOP.load(Ordering::SeqCst);
         RUNNING.store(false, Ordering::SeqCst);
@@ -862,6 +894,13 @@ pub fn stop_enrich() -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn norm_accents() {
+        assert_eq!(norm("Mōrō"), norm("Mōrō"));
+        assert_eq!(norm("The Prodigy"), "prodigy");
+        let _ = norm("Thé Ōb"); // ne doit pas planter
+        let _ = norm("ありがとう");
+    }
+    #[test]
     fn link_keys() {
         assert_eq!(link_key("https://open.spotify.com/artist/abc"), "spotify/abc");
         assert_eq!(link_key("https://open.spotify.com/intl-fr/artist/abc"), "spotify/abc");
@@ -874,3 +913,4 @@ mod tests {
         assert!(fits(&["frenchcore".into()], &["Hardcore / Uptempo".into()]));
     }
 }
+

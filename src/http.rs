@@ -31,7 +31,7 @@ pub async fn get_text(url: &str, ua: &str, ms: u64) -> Option<String> {
 /// JSON (User-Agent identifié, 429 = on attend et on réessaie).
 pub async fn get_json(url: &str, headers: &[(&str, String)]) -> Option<Value> {
     for _ in 0..4 {
-        let mut rq = client().get(url).header("User-Agent", UA).header("Accept", "application/json").timeout(Duration::from_secs(12));
+        let mut rq = client().get(url).header("User-Agent", UA).header("Accept", "application/json").timeout(Duration::from_secs(8));
         for (k, v) in headers {
             rq = rq.header(*k, v);
         }

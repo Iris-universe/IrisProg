@@ -18,6 +18,8 @@
     exportText: (text, name, ext) => invoke('export_text', { text, name, ext }),
     importText: (exts) => invoke('import_text', { exts }),
     lookupArtist: (q) => invoke('lookup_artist', { q }),
+    aiFindArtist: (q, ctx) => invoke('ai_find_artist', { q, ctx: ctx || {} }),
+    aiAvailable: () => invoke('ai_available'),
     lookupImage: (url) => invoke('lookup_image', { url }),
     keys: {
       status: () => invoke('keys_status'),

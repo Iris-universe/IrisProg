@@ -2,6 +2,7 @@
 // Rust + Tauri 2 ; l'interface (ui/) est en HTML/JS. Pilotable par Orbiz via iris-link (id `irisprog`).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod countries;
 mod data;
 mod http;
@@ -123,6 +124,14 @@ async fn export_pdf(app: AppHandle, st: tauri::State<'_, St>, html: String, name
 #[tauri::command]
 async fn lookup_artist(q: String) -> Value {
     lookup::lookup(&q).await
+}
+#[tauri::command]
+async fn ai_find_artist(q: String, ctx: Value) -> Value {
+    ai::find(&q, &ctx).await
+}
+#[tauri::command]
+fn ai_available() -> bool {
+    ai::available()
 }
 #[tauri::command]
 async fn lookup_image(url: String) -> Value {
@@ -310,7 +319,8 @@ fn instructions() -> &'static str {
 - La base d'artistes est générale (tous les artistes suivis) ; les artistes proposés pour le festival sont dans une liste à part (propose_artist / unpropose_artist, statut = avancement du booking). N'ajoute à cette liste que si l'utilisateur le demande.
 - Ne crée jamais de doublon : vérifie avec list_artists. N'invente pas de cachet : laisse vide si inconnu.
 - Pour la présentation d'un artiste (bio), reste factuel ; si tu n'es pas sûr d'une info, dis-le.
-- Tu n'envoies jamais de mail toi-même : draft_email ouvre un brouillon que l'utilisateur relit et envoie.").into_boxed_str())
+- Tu n'envoies jamais de mail toi-même : draft_email ouvre un brouillon que l'utilisateur relit et envoie.
+- Timetable : tu peux tout faire (placer, échanger, vider, renommer, créer, déplacer, supprimer des blocs, régler scènes / jours / budgets, versions). Appelle d'abord get_timetable pour avoir les slot_id. Pour proposer des artistes pour un créneau, ajoute-les en pistes (add_candidates) : c'est l'utilisateur qui retient (place_artist seulement s'il te le demande). Les emplacements (nom_du_bloc) traduisent ce que l'utilisateur veut à cet horaire : respecte-les quand tu proposes des artistes, et le budget de chaque scène (budget_chf vs cachets_places_chf). Pour tester une grosse variante, propose timetable_version duplicate. Chaque action s'annule dans l'app.").into_boxed_str())
 }
 
 pub struct St {
@@ -336,7 +346,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             data_load, data_save, migration_info, open_url, open_datafolder, export_text, import_text, export_pdf,
-            lookup_artist, lookup_image, keys_status, keys_get, keys_save, keys_test_spotify, enrich_start, enrich_stop,
+            lookup_artist, lookup_image, ai_find_artist, ai_available, keys_status, keys_get, keys_save, keys_test_spotify, enrich_start, enrich_stop,
             mail_presets, mail_account, mail_save_account, mail_remove_account, mail_test, mail_ms_login, mail_folders, mail_cached,
             mail_sync, mail_prefetch, mail_get, mail_body, mail_flag, mail_trash, mail_send, mail_attachment, mail_pick_files,
             owa_show, owa_bounds, owa_hide, owa_nav, owa_read, owa_clear, win_action,

@@ -48,6 +48,7 @@
       return filtered(artists(), f).map(brief);
     },
     get_timetable({ all_versions } = {}) { return window.TT ? TT.summary(!!all_versions) : { error: 'Timetable indisponible' }; },
+    ...Object.fromEntries(['place_artist', 'add_candidates', 'remove_candidate', 'swap_artists', 'clear_slot', 'rename_slot', 'add_slot', 'update_slot', 'remove_slot', 'pack_stage', 'configure_timetable', 'timetable_version', 'show_timetable'].map((k) => [k, (args = {}) => (window.TT ? TT.agent[k](args) : { error: 'Timetable indisponible' })])),
     get_artist(args) { const a = findArtist(args); return a ? full(a) : { error: 'Artiste introuvable. Utilise list_artists.' }; },
     add_artist(f = {}) {
       if (!f.name) return { error: 'name obligatoire' };
