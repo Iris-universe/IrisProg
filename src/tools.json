@@ -540,7 +540,7 @@
  },
  {
   "name": "get_timetable",
-  "description": "Timetable de l'édition en cours : versions, jours (day_id), scènes (stage_id, budget_chf, cachets_places_chf) et pour chaque scène les blocs (slot_id, début/fin, type artiste/pause/bloc, artiste ou « artiste à définir », nom_du_bloc = l'emplacement prévu, ex. « Tête d'affiche, Rock », pistes = artistes envisagés pour ce créneau), conflits, confirmés pas encore placés. À appeler avant toute modification pour avoir les slot_id.",
+  "description": "Timetable de l'édition en cours : versions, jours (day_id), scènes (stage_id, budget_chf, prevu_chf = cachets des artistes retenus + budgets des blocs encore sans cachet, cachets_places_chf, budgets_blocs_chf) et pour chaque scène les blocs (slot_id, début/fin, type artiste/pause/bloc, budget_chf du bloc, artiste ou « artiste à définir », nom_du_bloc = l'emplacement prévu, ex. « Tête d'affiche, Rock », pistes = artistes envisagés pour ce créneau), conflits, confirmés pas encore placés. À appeler avant toute modification pour avoir les slot_id.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -662,6 +662,10 @@
     },
     "note": {
      "type": "string"
+    },
+    "budget_chf": {
+     "type": "number",
+     "description": "budget du bloc artiste en CHF (0 = aucun)"
     }
    },
    "required": [
@@ -673,7 +677,7 @@
  },
  {
   "name": "update_slot",
-  "description": "Déplace ou modifie un bloc (jour, scène, heure de début, durée, note, type) ; seuls les champs donnés changent.",
+  "description": "Déplace ou modifie un bloc (jour, scène, heure de début, durée, note, type, budget) ; seuls les champs donnés changent.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -703,6 +707,10 @@
       "break",
       "free"
      ]
+    },
+    "budget_chf": {
+     "type": "number",
+     "description": "budget du bloc artiste en CHF (0 = aucun)"
     }
    },
    "required": [
@@ -722,6 +730,29 @@
    },
    "required": [
     "slot_id"
+   ]
+  }
+ },
+ {
+  "name": "set_budget",
+  "description": "Fixe le budget (CHF) d'une scène (stage, tous les jours) ou d'un bloc artiste (slot_id). 0 = aucun budget. Le prévu d'un bloc = cachet de l'artiste retenu s'il est connu, sinon le budget du bloc.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "stage": {
+     "type": "string",
+     "description": "nom ou stage_id de la scène"
+    },
+    "slot_id": {
+     "type": "string",
+     "description": "bloc artiste (get_timetable)"
+    },
+    "budget_chf": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "budget_chf"
    ]
   }
  },

@@ -9,6 +9,9 @@
 // Deux modes : normal (S.tt.edit faux) = emplacements FIXES, on ne déplace que les artistes (glisser un artiste sur un
 // bloc = ajouté aux pistes de ce bloc, jamais d'échange ; vers la liste = bloc vidé) ; « Modifier les emplacements »
 // (S.tt.edit) = poser / déplacer / redimensionner / supprimer les blocs.
+// Budget (CHF) : stage.budget = budget de la scène (tous jours), slot.budget = budget d'un bloc artiste. Les deux se modifient
+// d'un clic sur la timetable (en-tête de scène, pastille du bloc). Prévu d'un bloc = cachet de l'artiste retenu s'il est
+// connu, sinon le budget du bloc ; prévu d'une scène = somme de ses blocs.
 (function () {
   const ZOOMS = [0.9, 1.2, 1.6, 2.2, 3];
   const SNAP = 5;
@@ -60,18 +63,76 @@
     return bad;
   }
   const dayOf = (t, id) => t.days.find((d) => d.id === id);
-  // budget d'une scène : cachets (CHF) des artistes placés sur cette scène, tous jours confondus
-  function stageBudget(t, st) {
-    const L = live(t).filter((x) => x.stageId === st.id && artOf(x));
-    const fees = L.map((x) => feeCHF(artOf(x)));
-    return { used: fees.reduce((s, v) => s + (v || 0), 0), unknown: fees.filter((v) => v == null).length, budget: Number(st.budget) || 0, empty: live(t).filter((x) => x.stageId === st.id && x.kind === 'artist' && !artOf(x)).length };
-  }
-  const budgetHtml = (b) => {
-    if (!b.budget && !b.used) return '';
-    const pct = b.budget ? Math.min(100, (b.used / b.budget) * 100) : 0, over = b.budget && b.used > b.budget;
-    return `<div class="tt-bud ${over ? 'over' : ''}" title="Cachets des artistes placés sur cette scène${b.unknown ? ` · ${b.unknown} sans cachet renseigné` : ''}${b.empty ? ` · ${b.empty} bloc${b.empty > 1 ? 's' : ''} encore vide${b.empty > 1 ? 's' : ''}` : ''}">
-      <span class="num"><b>${nf.format(Math.round(b.used))}</b>${b.budget ? ` / ${nf.format(b.budget)}` : ''} CHF</span>${b.budget ? `<span class="bar"><i style="width:${pct}%"></i></span><span class="num rest">${over ? `+${nf.format(Math.round(b.used - b.budget))}` : `reste ${nf.format(Math.round(b.budget - b.used))}`}</span>` : ''}${b.unknown ? `<span class="unk">${b.unknown} ?</span>` : ''}</div>`;
+  // ---------- budget ----------
+  // montant saisi : « 5000 », « 5'000 », « 5 000 », « 4,5k », « 5000 CHF » ; vide = 0 (aucun budget) ; illisible = null
+  const parseCHF = (v) => {
+    let s = String(v ?? '').trim().toLowerCase().replace(/chf|fr\.?/g, '').replace(/[\s'’_  ]/g, '');
+    if (!s) return 0;
+    let k = 1; if (s.endsWith('k')) { k = 1000; s = s.slice(0, -1); }
+    s = /^\d{1,3}([.,]\d{3})+$/.test(s) ? s.replace(/[.,]/g, '') : s.replace(',', '.');
+    const n = Number(s);
+    return isFinite(n) && n >= 0 ? Math.round(n * k) : null;
   };
+  const kf = (n) => (n >= 1000 ? `${nf.format(Math.round(n / 100) / 10)}k` : nf.format(Math.round(n)));
+  // budget d'une scène, tous jours confondus : prévu = cachets des artistes retenus + budgets des blocs encore sans cachet
+  function stageBudget(t, st) {
+    const b = { used: 0, fees: 0, env: 0, alloc: 0, unknown: 0, empty: 0, budget: Number(st.budget) || 0 };
+    live(t).filter((x) => x.stageId === st.id && x.kind === 'artist').forEach((x) => {
+      const a = artOf(x), f = a ? feeCHF(a) : null, v = Number(x.budget) || 0;
+      b.alloc += v;
+      if (f != null) b.fees += f; else if (v) b.env += v; else if (a) b.unknown++; else b.empty++;
+    });
+    b.used = b.fees + b.env;
+    return b;
+  }
+  const budgetHtml = (b, st) => {
+    const act = `data-act="tt-bud-stage" data-stage="${st.id}"`;
+    if (!b.budget && !b.used) return `<div class="tt-bud add" ${act} title="Définir le budget de cette scène (tous les jours)">${ic('money')}Budget de la scène</div>`;
+    const pct = b.budget ? Math.min(100, (b.used / b.budget) * 100) : 0, over = b.budget && b.used > b.budget;
+    const tip = [b.budget ? `Budget de la scène (tous les jours) : ${money(b.budget)}` : 'Pas de budget pour cette scène', `prévu ${money(b.used) || '0 CHF'} = cachets des artistes retenus ${money(b.fees) || '0 CHF'} + budgets des blocs sans cachet ${money(b.env) || '0 CHF'}`,
+      b.alloc ? `budgets des blocs : ${money(b.alloc)}` : '', b.unknown ? `${b.unknown} artiste${b.unknown > 1 ? 's' : ''} sans cachet renseigné` : '', b.empty ? `${b.empty} bloc${b.empty > 1 ? 's' : ''} vide${b.empty > 1 ? 's' : ''} sans budget` : '', 'clic pour modifier le budget'].filter(Boolean).join(' · ');
+    return `<div class="tt-bud ${over ? 'over' : ''}" ${act} title="${esc(tip)}">
+      <span class="num"><b>${nf.format(Math.round(b.used))}</b>${b.budget ? ` / ${nf.format(b.budget)}` : ''} CHF</span>${b.budget ? `<span class="bar"><i style="width:${pct}%"></i></span><span class="num rest">${over ? `+${nf.format(Math.round(b.used - b.budget))}` : `reste ${nf.format(Math.round(b.budget - b.used))}`}</span>` : `<span class="rest">${ic('edit')}budget</span>`}${b.unknown ? `<span class="unk">${b.unknown} ?</span>` : ''}</div>`;
+  };
+  // pastille budget d'un bloc artiste : budget du bloc, et cachet de l'artiste retenu face à ce budget
+  function budChip(x, a) {
+    const v = Number(x.budget) || 0, f = a ? feeCHF(a) : null;
+    if (!v) return `<span class="tt-bm add" data-act="tt-bud-slot" data-id="${x.id}" title="Définir le budget de ce bloc">${ic('money')}budget</span>`;
+    const over = f != null && f > v;
+    const tip = [`Budget du bloc : ${money(v)}`, a ? (f != null ? `cachet de ${a.name} : ${money(f)}${over ? ` (dépasse de ${money(f - v)})` : ''}` : `cachet de ${a.name} non renseigné`) : '', 'clic pour modifier'].filter(Boolean).join(' · ');
+    return `<span class="tt-bm ${over ? 'over' : f != null ? 'ok' : ''}" data-act="tt-bud-slot" data-id="${x.id}" title="${esc(tip)}">${ic('money')}${f != null ? `${kf(f)} / ` : ''}${kf(v)}</span>`;
+  }
+  // petit champ posé sur l'élément cliqué : Entrée ou clic ailleurs = enregistrer, Échap = annuler, vide = aucun budget
+  let BE = null;
+  function budgetEdit(el, value, label, onSet) {
+    if (BE) BE.end(true);
+    const r = el.getBoundingClientRect(), w = document.createElement('div');
+    w.className = 'tt-budin';
+    w.innerHTML = `<span class="l">${esc(label)}</span><input inputmode="numeric" placeholder="aucun" value="${value ? Math.round(value) : ''}"><span>CHF</span>`;
+    document.body.appendChild(w);
+    // petite pastille : le champ s'aligne sur son bord droit (reste dans le bloc) ; en-tête large : sur son bord gauche
+    const ww = w.offsetWidth, wh = w.offsetHeight;
+    w.style.left = Math.max(8, Math.min(r.width < ww ? r.right - ww : r.left, innerWidth - ww - 8)) + 'px';
+    w.style.top = Math.max(8, Math.min(r.top + r.height / 2 - wh / 2, innerHeight - wh - 8)) + 'px';
+    const i = $('input', w);
+    const me = {
+      w,
+      end(ok) {
+        if (BE !== me) return;
+        BE = null; w.remove();
+        if (!ok) return;
+        const v = parseCHF(i.value);
+        if (v == null) return toast('Montant non reconnu (ex. 5000, 5’000 ou 4,5k)', { error: true });
+        if (v !== (Number(value) || 0)) onSet(v);
+      },
+    };
+    BE = me;
+    i.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); me.end(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); me.end(false); } };
+    i.onblur = () => me.end(true);
+    i.focus(); i.select();
+  }
+  document.addEventListener('pointerdown', (e) => { if (BE && !BE.w.contains(e.target)) BE.end(true); }, true);
+  document.addEventListener('scroll', (e) => { if (BE && !BE.w.contains(e.target)) BE.end(true); }, true);
   const stageOf = (t, id) => t.stages.find((s) => s.id === id);
   const slotLabel = (s) => (artOf(s) ? artOf(s).name : s.kind === 'artist' ? s.label || EMPTY : s.label || (s.kind === 'break' ? 'Changement de plateau' : 'Bloc'));
 
@@ -82,7 +143,6 @@
     const conf = proposedArtists().filter((a) => stOf(a) === 'confirme');
     const confTodo = conf.filter((a) => !placed[a.id]).length;
     const nArt = Object.keys(placed).length;
-    const fees = Object.keys(placed).reduce((s, id) => s + (feeCHF(byId(id)) || 0), 0);
     let nBad = 0; t.days.forEach((d) => (nBad += conflicts(t, d.id).size));
     const st = settings();
     const right = `<select class="sel" data-change="tt-version" title="Version de la timetable">${versions().map((v) => `<option value="${v.id}" ${v.id === t.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
@@ -93,7 +153,7 @@
     const stats = `<div class="tt-stats">
       <span class="tag">${ic('users')}<b>${nArt}</b> artiste${nArt > 1 ? 's' : ''} placé${nArt > 1 ? 's' : ''}</span>
       ${conf.length ? `<span class="tag ${confTodo ? 'warn' : 'good'}" ${confTodo ? 'data-act="tt-src" data-src="todo" style="cursor:pointer"' : ''}>${ic(confTodo ? 'flag' : 'check')}${confTodo ? `<b>${confTodo}</b> confirmé${confTodo > 1 ? 's' : ''} pas encore placé${confTodo > 1 ? 's' : ''}` : 'Tous les confirmés sont placés'}</span>` : ''}
-      ${(() => { const bt = t.stages.reduce((x, sg) => x + (Number(sg.budget) || 0), 0), b = bt || st.budget; return fees || b ? `<span class="tag ${b && fees > b ? 'bad' : ''}">${ic('money')}Cachets placés <b>${money(fees) || '0 CHF'}</b>${b ? ` / ${money(b)}` : ''}</span>` : ''; })()}
+      ${(() => { const L = t.stages.map((sg) => stageBudget(t, sg)), used = L.reduce((x, b) => x + b.used, 0), bt = L.reduce((x, b) => x + b.budget, 0), b = bt || st.budget; return used || b ? `<span class="tag ${b && used > b ? 'bad' : ''}" title="Prévu = cachets des artistes retenus + budgets des blocs encore sans cachet${bt ? ' · budget = somme des budgets des scènes' : b ? ' · budget artistique des Paramètres' : ''}">${ic('money')}Prévu <b>${money(used) || '0 CHF'}</b>${b ? ` / ${money(b)}` : ''}${b ? ` · ${used > b ? `+${money(used - b)}` : `reste ${money(b - used)}`}` : ''}</span>` : ''; })()}
       ${nBad ? `<span class="tag bad">${ic('spam')}<b>${nBad}</b> créneau${nBad > 1 ? 'x' : ''} en conflit</span>` : ''}
     </div>`;
     const days = `<div class="seg tt-days">${t.days.map((d) => { const n = live(t).filter((s) => s.dayId === d.id && artOf(s)).length; return `<button class="${d.id === S.tt.day ? 'on' : ''}" data-act="tt-day" data-id="${d.id}">${esc(d.label)}${n ? `<span class="n">${n}</span>` : ''}</button>`; }).join('')}</div>`;
@@ -176,7 +236,7 @@
     const headCol = (st) => {
       const l = L.filter((x) => x.stageId === st.id).sort((a, b) => a.start - b.start);
       const n = l.filter((x) => x.kind === 'artist').length, last = l.reduce((m, x) => Math.max(m, x.start + x.dur), 0);
-      return `<div class="tt-sh"><div class="tt-sh1"><b>${esc(st.name)}</b><span class="muted">${n} set${n > 1 ? 's' : ''}${last ? ` · fin ${hm(last)}` : ''}</span></div>${budgetHtml(stageBudget(t, st))}<span class="sp"></span>${l.length ? `<button class="btn sm ghost icon" data-act="tt-pack" data-stage="${st.id}" title="Enchaîner les passages de cette scène (changements de plateau de ${t.changeover} min)">${ic('list')}</button>` : ''}</div>`;
+      return `<div class="tt-sh"><div class="tt-sh1"><b>${esc(st.name)}</b><span class="muted">${n} set${n > 1 ? 's' : ''}${last ? ` · fin ${hm(last)}` : ''}</span></div>${budgetHtml(stageBudget(t, st), st)}<span class="sp"></span>${l.length ? `<button class="btn sm ghost icon" data-act="tt-pack" data-stage="${st.id}" title="Enchaîner les passages de cette scène (changements de plateau de ${t.changeover} min)">${ic('list')}</button>` : ''}</div>`;
     };
     return `<div class="tt-scroll" data-keep-scroll="tt-grid">
       <div class="tt-head" style="grid-template-columns:${cols}"><div></div>${t.stages.map(headCol).join('')}</div>
@@ -192,15 +252,15 @@
     const time = `${hm(x.start)}–${hm(x.start + x.dur)}`;
     const size = h < 30 ? 'xs' : h < 56 ? 'sm' : '';
     const color = a ? `--c:${styleColor(a.styles[0] || a.name)}` : '';
-    const title = `${slotLabel(x)} · ${time} (${durTxt(x.dur)})${bad.has(x.id) ? ' · CONFLIT : chevauche un autre créneau' : ''}${x.note ? ' · ' + x.note : ''}`;
+    const title = `${slotLabel(x)} · ${time} (${durTxt(x.dur)})${x.budget ? ` · budget ${money(x.budget)}` : ''}${bad.has(x.id) ? ' · CONFLIT : chevauche un autre créneau' : ''}${x.note ? ' · ' + x.note : ''}`;
     const C = x.kind === 'artist' ? candsOf(x) : [], others = C.filter((c) => !a || c.id !== a.id);
     // plusieurs artistes (retenu + pistes) : tous affichés, chaque ligne se partage la hauteur du bloc
     if (x.kind === 'artist' && others.length) {
       const L = a ? [a, ...others] : others, n = L.length;
-      const headH = h >= 44 ? 18 : 0;
-      const rows = L.map((c) => `<div class="tt-a ${a && c.id === a.id ? 'on' : ''}" data-art="${c.id}" title="${esc(c.name)}${a && c.id === a.id ? ' (retenu)' : ' (piste)'} · ${esc([c.styles.slice(0, 2).join(', '), feeText(c)].filter(Boolean).join(' · '))}" style="--c:${styleColor(c.styles[0] || c.name)}"><span class="av" style='background:${bgOf(c)}'>${c.photo ? '' : esc(initials(c.name))}</span><span class="nm">${a && c.id === a.id ? ic('check') : ''}${esc(c.name)}</span><span class="st">${esc([c.styles[0], feeText(c)].filter(Boolean).join(' · '))}</span></div>`).join('');
+      const headH = h >= 44 ? 18 : 0, bv = Number(x.budget) || 0;
+      const rows = L.map((c) => { const over = bv && feeCHF(c) > bv; return `<div class="tt-a ${a && c.id === a.id ? 'on' : ''} ${over ? 'over' : ''}" data-art="${c.id}" title="${esc(c.name)}${a && c.id === a.id ? ' (retenu)' : ' (piste)'} · ${esc([c.styles.slice(0, 2).join(', '), feeText(c)].filter(Boolean).join(' · '))}${over ? ` · dépasse le budget du bloc (${esc(money(bv))})` : ''}" style="--c:${styleColor(c.styles[0] || c.name)}"><span class="av" style='background:${bgOf(c)}'>${c.photo ? '' : esc(initials(c.name))}</span><span class="nm">${a && c.id === a.id ? ic('check') : ''}${esc(c.name)}</span><span class="st">${esc([c.styles[0], feeText(c)].filter(Boolean).join(' · '))}</span></div>`; }).join('');
       return `<div class="tt-blk artist multi ${a ? '' : 'has-pistes'} ${bad.has(x.id) ? 'bad' : ''}" data-slot="${x.id}" style="top:${top}px;height:${h}px" title="${esc(title)}">
-        ${headH ? `<div class="tt-bh"><b>${esc(x.label || (a ? '' : EMPTY))}</b><span class="tm">${time}</span><span class="n">${a ? 'retenu + ' + pistesTxt(others.length) : pistesTxt(n)}</span></div>` : ''}
+        ${headH ? `<div class="tt-bh"><b>${esc(x.label || (a ? '' : EMPTY))}</b><span class="tm">${time}</span><span class="n">${a ? 'retenu + ' + pistesTxt(others.length) : pistesTxt(n)}</span>${budChip(x, a)}</div>` : ''}
         <div class="tt-arts" style="--n:${n}">${rows}</div><div class="rz"></div></div>`;
     }
     const inner = a
@@ -208,7 +268,7 @@
       : x.kind === 'artist'
         ? `<div class="tx"><b>${esc(x.label || EMPTY)}${size && C.length ? ` <span class="tt-np">${pistesTxt(C.length)}</span>` : ''}</b><span class="tm">${time} · ${durTxt(x.dur)}</span>${size ? '' : C.length ? `<span class="tt-pl" title="${esc(C.map((c) => c.name).join(', '))}">${stack(C)}${esc(C.length <= 2 ? C.map((c) => c.name).join(' · ') : pistesTxt(C.length) + ' : ' + C.map((c) => c.name).join(', '))}</span>` : `<span>glisse des artistes ici (pistes)</span>`}</div>`
         : `<div class="tx"><b>${esc(x.label || (x.kind === 'break' ? 'Changement de plateau' : 'Bloc'))}</b><span class="tm">${time} · ${durTxt(x.dur)}</span></div>`;
-    return `<div class="tt-blk ${x.kind} ${x.kind === 'artist' && !a ? 'empty' : ''} ${!a && C.length ? 'has-pistes' : ''} ${size} ${bad.has(x.id) ? 'bad' : ''} ${a && stOf(a) !== 'confirme' ? 'tent' : ''}" data-slot="${x.id}" style="top:${top}px;height:${h}px;${color}" title="${esc(title)}">${inner}<div class="rz"></div></div>`;
+    return `<div class="tt-blk ${x.kind} ${x.kind === 'artist' && !a ? 'empty' : ''} ${!a && C.length ? 'has-pistes' : ''} ${size} ${bad.has(x.id) ? 'bad' : ''} ${a && stOf(a) !== 'confirme' ? 'tent' : ''}" data-slot="${x.id}" style="top:${top}px;height:${h}px;${color}" title="${esc(title)}">${inner}${x.kind === 'artist' ? budChip(x, a) : ''}<div class="rz"></div></div>`;
   }
 
   // ---------- glisser-déposer (souris) ----------
@@ -216,7 +276,8 @@
   const cleanup = (d) => { if (!d) return; $$('.tt-blk.swap').forEach((x) => x.classList.remove('swap')); d.ghost && d.ghost.remove(); d.prev && d.prev.remove(); d.el && d.el.classList.remove('dragging'); document.body.classList.remove('tt-dragging'); $$('.tt-side.drop').forEach((x) => x.classList.remove('drop')); };
   document.addEventListener('pointerdown', (e) => {
     if (S.view !== 'timetable' || e.button !== 0) return;
-    const rz = e.target.closest('.tt-blk .rz'), b = e.target.closest('.tt-blk'), n = e.target.closest('[data-ttnew]');
+    if (e.target.closest('.tt-blk [data-act]')) return; // pastille budget : simple clic
+    const rz =e.target.closest('.tt-blk .rz'), b = e.target.closest('.tt-blk'), n = e.target.closest('[data-ttnew]');
     if (!b && !n) return;
     const t = cur();
     if (b) {
@@ -395,7 +456,8 @@
         <div class="ts-h">Pistes pour ce créneau <span class="muted" id="ts-pn">${cands.length || ''}</span></div><div class="mini-list" id="ts-pistes" style="margin-bottom:10px">${pistes()}</div>
         <div class="search" style="margin-bottom:6px">${ic('search')}<input id="ts-q" style="width:100%" placeholder="Chercher dans la base (vide = artistes proposés)"></div>
         <div class="mini-list" id="ts-list" style="max-height:30vh;overflow:auto">${cand('')}</div>
-        <div class="field" style="margin-top:10px"><label>Nom du bloc (affiché tant qu'il n'y a pas d'artiste)</label><input id="ts-label" value="${esc(sl.label || '')}" placeholder="ex. Tête d'affiche, DJ local, B2B surprise…"></div>`
+        <div style="display:flex;gap:12px;margin-top:10px"><div class="field" style="flex:2;min-width:0"><label>Nom du bloc (affiché tant qu'il n'y a pas d'artiste)</label><input id="ts-label" value="${esc(sl.label || '')}" placeholder="ex. Tête d'affiche, DJ local, B2B surprise…"></div>
+          <div class="field" style="flex:1;min-width:0"><label>Budget du bloc (CHF)</label><input id="ts-bud" inputmode="numeric" value="${sl.budget ? Math.round(sl.budget) : ''}" placeholder="aucun (ex. 4,5k)"></div></div>`
         : `<div class="field"><label>Texte du bloc</label><input id="ts-label" value="${esc(sl.label || '')}"></div>`}
         <div class="form" style="padding:12px 0 0">
           <div class="field half"><label>Jour</label><select id="ts-day">${t.days.map((d) => `<option value="${d.id}" ${d.id === sl.dayId ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}</select></div>
@@ -436,7 +498,10 @@
           let m = toMin(st.value); if (m < s) m += 1440;
           Object.assign(sl, { dayId: day.id, stageId: $('#ts-stage', w).value, start: m, dur: Math.max(SNAP, Number(du.value) || sl.dur), note: $('#ts-note', w).value.trim() });
           if (!isA || !a || $('#ts-label', w)) sl.label = $('#ts-label', w).value.trim();
-          if (isA) { if (pick) sl.artistId = pick; else delete sl.artistId; if (cands.length) sl.cands = cands; else delete sl.cands; }
+          if (isA) {
+            if (pick) sl.artistId = pick; else delete sl.artistId; if (cands.length) sl.cands = cands; else delete sl.cands;
+            const bv = parseCHF($('#ts-bud', w).value); if (bv) sl.budget = bv; else if (bv === 0) delete sl.budget;
+          }
           delete sl.auto;
           if (day.id !== S.tt.day) S.tt.day = day.id;
           close(); save(); render();
@@ -541,6 +606,14 @@
       t.id = uid(); t.name = `${c.name} (variante)`; t.createdAt = new Date().toISOString(); t.slots.forEach((x) => (x.id = uid()));
       all().push(t); S.data.ttActive = t.id; save(); render();
     },
+    'tt-bud-stage': (el) => {
+      const st = stageOf(cur(), el.dataset.stage); if (!st) return;
+      budgetEdit(el, st.budget, `Budget ${st.name}`, (v) => { st.budget = v; save(); render(); });
+    },
+    'tt-bud-slot': (el) => {
+      const x = cur().slots.find((y) => y.id === el.dataset.id); if (!x) return;
+      budgetEdit(el, x.budget, `Budget ${slotLabel(x)}`, (v) => { if (v) x.budget = v; else delete x.budget; save(); render(); });
+    },
     'tt-pack': (el) => { const t = cur(); withUndo(t, `${(stageOf(t, el.dataset.stage) || {}).name} : passages enchaînés`, () => pack(t, S.tt.day, el.dataset.stage)); },
     'tt-pack-all': () => { const t = cur(); withUndo(t, 'Passages enchaînés sur toutes les scènes', () => t.stages.forEach((s) => pack(t, S.tt.day, s.id))); },
     'tt-pdf': async () => {
@@ -586,17 +659,24 @@
     },
     clear_slot({ slot_id }) { return agentDo('bloc vidé', (t) => { const x = slotOf(t, slot_id); delete x.artistId; return { bloc: where(t, x) }; }); },
     rename_slot({ slot_id, label }) { return agentDo('bloc renommé', (t) => { slotOf(t, slot_id).label = String(label || '').trim(); }); },
-    add_slot({ day, stage, start, duration_min, kind = 'artist', artist, label = '', note = '' }) {
+    set_budget({ stage, slot_id, budget_chf }) {
+      const v = parseCHF(budget_chf); if (v == null) return { error: `Montant « ${budget_chf} » illisible.` };
+      if (slot_id) return agentDo('budget du bloc modifié', (t) => { const x = slotOf(t, slot_id); if (x.kind !== 'artist') throw new Error('Ce bloc n’est pas un bloc artiste.'); if (v) x.budget = v; else delete x.budget; return { bloc: where(t, x), budget_chf: v || undefined }; });
+      if (stage) return agentDo('budget de la scène modifié', (t) => { const st = findIn(t.stages, stage); if (!st) throw new Error(`Scène « ${stage} » introuvable.`); st.budget = v; return { scene: st.name, budget_chf: v || undefined, prevu_chf: Math.round(stageBudget(t, st).used) }; });
+      return { error: 'Donne slot_id (budget d’un bloc) ou stage (budget d’une scène).' };
+    },
+    add_slot({ day, stage, start, duration_min, kind = 'artist', artist, label = '', note = '', budget_chf }) {
       return agentDo('bloc ajouté', (t) => {
         const d = findIn(t.days, day, 'label'), st = findIn(t.stages, stage); if (!d) throw new Error(`Jour « ${day} » introuvable.`); if (!st) throw new Error(`Scène « ${stage} » introuvable.`);
         const a = artist ? artistOf(artist) : null; if (artist && !a) throw new Error(`Artiste « ${artist} » introuvable.`);
         const k = ['artist', 'break', 'free'].includes(kind) ? kind : 'artist';
         const x = { id: uid(), dayId: d.id, stageId: st.id, start: toMinIn(t, d, start), dur: Math.max(5, Number(duration_min) || (k === 'artist' ? t.setDur : t.changeover)), kind: k, label: label || (k === 'break' ? 'Changement de plateau' : ''), note };
         if (a && k === 'artist') x.artistId = a.id;
+        if (k === 'artist' && parseCHF(budget_chf)) x.budget = parseCHF(budget_chf);
         t.slots.push(x); return { slot_id: x.id, bloc: where(t, x) };
       });
     },
-    update_slot({ slot_id, day, stage, start, duration_min, note, kind }) {
+    update_slot({ slot_id, day, stage, start, duration_min, note, kind, budget_chf }) {
       return agentDo('bloc modifié', (t) => {
         const x = slotOf(t, slot_id);
         if (day) { const d = findIn(t.days, day, 'label'); if (!d) throw new Error(`Jour « ${day} » introuvable.`); x.dayId = d.id; }
@@ -604,7 +684,8 @@
         if (start) x.start = toMinIn(t, dayOf(t, x.dayId), start);
         if (duration_min) x.dur = Math.max(5, Number(duration_min));
         if (note !== undefined) x.note = note;
-        if (kind && ['artist', 'break', 'free'].includes(kind)) { x.kind = kind; if (kind !== 'artist') delete x.artistId; }
+        if (kind && ['artist', 'break', 'free'].includes(kind)) { x.kind = kind; if (kind !== 'artist') { delete x.artistId; delete x.budget; } }
+        if (budget_chf != null && x.kind === 'artist') { const v = parseCHF(budget_chf); if (v == null) throw new Error(`Montant « ${budget_chf} » illisible.`); if (v) x.budget = v; else delete x.budget; }
         delete x.auto; return { bloc: where(t, x) };
       });
     },
@@ -661,9 +742,9 @@
           version: t.name, version_id: t.id, active: t.id === S.data.ttActive, duree_set_defaut_min: t.setDur, changement_plateau_min: t.changeover,
           jours: t.days.map((d) => { const bad = conflicts(t, d.id); return {
             jour: d.label, day_id: d.id, date: d.date || undefined, horaires: `${d.start} → ${d.end}`,
-            scenes: t.stages.map((sg) => ({ scene: sg.name, stage_id: sg.id, budget_chf: Number(sg.budget) || undefined, cachets_places_chf: Math.round(stageBudget(t, sg).used), passages: live(t).filter((x) => x.dayId === d.id && x.stageId === sg.id).sort((a, b) => a.start - b.start).map((x) => ({
-              slot_id: x.id, debut: hm(x.start), fin: hm(x.start + x.dur), duree_min: x.dur, type: x.kind === 'artist' ? 'artiste' : x.kind === 'break' ? 'pause' : 'bloc',
-              nom: slotLabel(x), nom_du_bloc: x.label || undefined, artist_id: artOf(x) ? x.artistId : undefined, pistes: candsOf(x).length ? candsOf(x).map((c) => ({ id: c.id, nom: c.name, cachet: feeText(c) || undefined })) : undefined, statut: artOf(x) ? STATUS_L[stOf(artOf(x))] || 'non proposé' : x.kind === 'artist' ? 'artiste à définir' : undefined, conflit: bad.has(x.id) || undefined, note: x.note || undefined })) })),
+            scenes: t.stages.map((sg) => { const bg = stageBudget(t, sg); return { scene: sg.name, stage_id: sg.id, budget_chf: bg.budget || undefined, prevu_chf: Math.round(bg.used), cachets_places_chf: Math.round(bg.fees), budgets_blocs_chf: bg.alloc || undefined, passages: live(t).filter((x) => x.dayId === d.id && x.stageId === sg.id).sort((a, b) => a.start - b.start).map((x) => ({
+              slot_id: x.id, debut: hm(x.start), fin: hm(x.start + x.dur), duree_min: x.dur, type: x.kind === 'artist' ? 'artiste' : x.kind === 'break' ? 'pause' : 'bloc', budget_chf: Number(x.budget) || undefined,
+              nom: slotLabel(x), nom_du_bloc: x.label || undefined, artist_id: artOf(x) ? x.artistId : undefined, pistes: candsOf(x).length ? candsOf(x).map((c) => ({ id: c.id, nom: c.name, cachet: feeText(c) || undefined })) : undefined, statut: artOf(x) ? STATUS_L[stOf(artOf(x))] || 'non proposé' : x.kind === 'artist' ? 'artiste à définir' : undefined, conflit: bad.has(x.id) || undefined, note: x.note || undefined })) }; }),
           }; }),
           confirmes_pas_places: proposedArtists().filter((a) => stOf(a) === 'confirme' && !placed[a.id]).map((a) => ({ id: a.id, nom: a.name })),
         };

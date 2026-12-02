@@ -722,6 +722,32 @@ kbd { font: 600 10.5px/1 "Segoe UI", sans-serif; padding: 3px 5px; border-radius
 .tt-bud .unk { color: var(--warn); font-weight: 600; }
 .tt-bud.over .bar i { background: var(--bad); } .tt-bud.over .rest { color: var(--bad); font-weight: 600; }
 
+/* timetable : budgets modifiables d'un clic (en-tête de scène, pastille des blocs artiste) */
+.tt-bud { cursor: pointer; border-radius: 6px; padding: 2px 4px; }
+.tt-bud:hover { background: var(--surface-2); }
+.tt-bud .rest svg { width: 11px; height: 11px; vertical-align: -1px; margin-right: 2px; }
+.tt-bud.add { color: var(--ink-3); gap: 5px; font-size: 11.5px; }
+.tt-bud.add svg { width: 12px; height: 12px; }
+.tt-bud.add:hover { color: var(--accent); }
+.tt-bm { flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 6px; border-radius: 9px; background: var(--surface-3); color: var(--ink-2); cursor: pointer; font-variant-numeric: tabular-nums; white-space: nowrap; position: relative; z-index: 1; }
+.tt-bm svg { width: 11px; height: 11px; flex: none; }
+.tt-bm:hover { background: var(--accent-soft); color: var(--accent); }
+.tt-bm.ok { background: var(--good-soft); color: var(--good); }
+.tt-bm.over { background: var(--bad-soft); color: var(--bad); }
+.tt-bm.add { opacity: 0; background: var(--surface); border: 1px dashed var(--line-strong); color: var(--ink-3); font-weight: 500; padding: 2px 6px; }
+.tt-blk:hover .tt-bm.add { opacity: 1; }
+.tt-bm.add:hover { color: var(--accent); border-color: var(--accent); }
+body.tt-dragging .tt-bm.add { display: none; }
+.tt-blk.xs .tt-bm { align-self: center; padding: 1px 5px; font-size: 10px; }
+.tt-blk.sm .tt-bm { padding: 2px 5px; font-size: 10.5px; }
+.tt-bh .tt-bm { align-self: center; padding: 1px 5px; font-size: 10.5px; }
+.tt-bh .tt-bm svg { width: 10px; height: 10px; }
+.tt-a.over .st { color: var(--bad); font-weight: 600; }
+.tt-budin { position: fixed; z-index: 1000; display: flex; align-items: center; gap: 6px; background: var(--surface); border: 1.5px solid var(--accent); border-radius: 8px; padding: 3px 8px; box-shadow: var(--shadow-lg); }
+.tt-budin .l { font-size: 11.5px; color: var(--ink-3); max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tt-budin input { width: 84px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 13.5px; font-weight: 600; padding: 3px 2px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.tt-budin > span:last-child { font-size: 12px; color: var(--ink-3); }
+
 /* pistes (plusieurs artistes envisagés par créneau) */
 .tt-blk.has-pistes { border-style: dashed; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--surface-2)); }
 .tt-blk.has-pistes .tx b { color: var(--ink-2); }
