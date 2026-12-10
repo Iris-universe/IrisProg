@@ -13,6 +13,8 @@ tauri-build = { version = "2", features = [] }
 iris-store = { git = "https://github.com/Iris-universe/iris-briques" }
 iris-link = { git = "https://github.com/Iris-universe/iris-briques" }
 iris-secrets = { git = "https://github.com/Iris-universe/iris-briques" }
+# le modèle de la programmation, sans dépendance, partagé avec le ploxion Prog du xerboxion (voir coeur/)
+irisprog-coeur = { path = "coeur" }
 
 tauri = { version = "2", features = ["custom-protocol", "devtools", "unstable"] }
 tauri-plugin-single-instance = "2"

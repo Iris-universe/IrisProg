@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod coeur;
 mod countries;
 mod data;
 mod http;
@@ -49,6 +50,17 @@ fn data_save(data: Value) -> Res {
 #[tauri::command]
 fn migration_info(st: tauri::State<St>) -> Value {
     st.migrated.clone().unwrap_or(Value::Null)
+}
+/// Ploxion « Prog » (xerboxion) : le fichier à lui donner (la programmation seule).
+#[tauri::command]
+fn coeur_fichier(data: Value) -> Value {
+    safe(coeur::fichier_ploxion(&data).map(|t| json!({ "text": t })))
+}
+/// Ploxion « Prog » : applique son fichier aux données (rien d'autre n'est touché). L'interface enregistre ensuite.
+#[tauri::command]
+fn coeur_reprendre(data: Value, text: String) -> Value {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    safe(coeur::reprendre(&data, &text, &now))
 }
 #[tauri::command]
 fn open_url(url: String) {
@@ -345,7 +357,7 @@ fn main() {
             tauri::http::Response::builder().header("Content-Type", "text/html; charset=utf-8").body(html.into_bytes()).unwrap()
         })
         .invoke_handler(tauri::generate_handler![
-            data_load, data_save, migration_info, open_url, open_datafolder, export_text, import_text, export_pdf,
+            data_load, data_save, migration_info, coeur_fichier, coeur_reprendre, open_url, open_datafolder, export_text, import_text, export_pdf,
             lookup_artist, lookup_image, ai_find_artist, ai_available, keys_status, keys_get, keys_save, keys_test_spotify, enrich_start, enrich_stop,
             mail_presets, mail_account, mail_save_account, mail_remove_account, mail_test, mail_ms_login, mail_folders, mail_cached,
             mail_sync, mail_prefetch, mail_get, mail_body, mail_flag, mail_trash, mail_send, mail_attachment, mail_pick_files,

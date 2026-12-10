@@ -2085,6 +2085,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 [[package]]
 name = "iris-link"
 version = "0.1.0"
+source = "git+https://github.com/Iris-universe/iris-briques#91822a2e2f45b1acfd39824f626163ec74cc6470"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -2099,6 +2100,7 @@ dependencies = [
 [[package]]
 name = "iris-secrets"
 version = "0.1.0"
+source = "git+https://github.com/Iris-universe/iris-briques#91822a2e2f45b1acfd39824f626163ec74cc6470"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2110,6 +2112,7 @@ dependencies = [
 [[package]]
 name = "iris-store"
 version = "0.1.0"
+source = "git+https://github.com/Iris-universe/iris-briques#91822a2e2f45b1acfd39824f626163ec74cc6470"
 dependencies = [
  "dirs 5.0.1",
  "serde_json",
@@ -2127,6 +2130,7 @@ dependencies = [
  "iris-link",
  "iris-secrets",
  "iris-store",
+ "irisprog-coeur",
  "lettre",
  "mail-parser",
  "rand 0.8.8",
@@ -2150,6 +2154,10 @@ dependencies = [
  "windows",
  "windows-sys 0.59.0",
 ]
+
+[[package]]
+name = "irisprog-coeur"
+version = "0.1.0"
 
 [[package]]
 name = "itoa"
