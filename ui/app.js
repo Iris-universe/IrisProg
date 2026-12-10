@@ -1088,6 +1088,7 @@ function viewSettings() {
       <p class="muted" style="margin:0 0 12px;line-height:1.5">Tout est enregistré automatiquement sur cet ordinateur, avec une sauvegarde par jour (30 jours gardés).</p>
       <div class="row-actions" style="margin-bottom:10px"><button class="btn sm" data-act="export-csv">${ic('download')}Exporter CSV (Excel)</button><button class="btn sm" data-act="import-csv">${ic('upload')}Importer CSV</button><button class="btn sm" data-act="export-pdf">${ic('file')}Dossier PDF</button></div>
       <div class="row-actions" style="margin-bottom:10px"><button class="btn sm" data-act="backup-export">${ic('download')}Sauvegarde complète (.json)</button><button class="btn sm" data-act="backup-import">${ic('upload')}Restaurer une sauvegarde</button><button class="btn sm ghost" data-act="open-data">${ic('folder')}Ouvrir le dossier</button></div>
+      <div class="row-actions" style="margin-bottom:10px"><button class="btn sm" data-act="ploxion-export" title="La programmation seule (artistes, booking, timetable, budgets), à ouvrir dans le ploxion Prog du xerboxion. Ni contacts, ni mails, ni notes.">${ic('send')}Fichier pour le ploxion Prog</button><button class="btn sm" data-act="ploxion-import" title="Reprend ce que tu as fait dans le ploxion (statuts, cachets, timetable). Tes fiches gardent leurs contacts, mails et notes.">${ic('refresh')}Reprendre du ploxion</button></div>
       <div class="row-actions">${artists().some((a) => a.tags.includes('exemple')) ? `<button class="btn sm danger" data-act="remove-examples">${ic('trash')}Supprimer les exemples</button>` : `<button class="btn sm ghost" data-act="load-examples">${ic('sparkle')}Charger des exemples fictifs</button>`}</div></div>
     <div class="card panel"><h2>${ic('globe')}Sources de données (API)</h2>${keysPanel()}</div>
     <div class="card panel"><h2>${ic('sparkle')}Orbiz</h2><p class="muted" style="margin:0;line-height:1.55">Le logiciel est pilotable depuis le chat d'Orbiz : « analyse les mails de booking de cette semaine », « crée la fiche de l'artiste du dernier mail », « liste les artistes techno en négo »… Orbiz prépare les réponses, mais c'est toujours toi qui cliques sur Envoyer.</p></div>
@@ -1361,6 +1362,20 @@ const ACT = {
     if (!d || !Array.isArray(d.artists)) return toast('Ce fichier n’est pas une sauvegarde IrisProg', { error: true });
     if (!(await confirmBox(`Remplacer les données actuelles (${artists().length} artistes) par celles de la sauvegarde (${d.artists.length} artistes) ?`, 'Restaurer'))) return;
     S.data = { artists: d.artists.map(fixArtist), settings: { ...DEFAULT_SETTINGS, ...d.settings }, proposals: d.proposals || [], timetables: d.timetables || [], ttActive: d.ttActive || '' }; save(); render(); toast('Sauvegarde restaurée');
+  },
+  // Ploxion Prog (xerboxion) : le même modèle (crate irisprog-coeur) des deux côtés
+  'ploxion-export': async () => {
+    const f = await window.bv.ploxionFile(S.data); if (!f || f.error) return toast((f && f.error) || 'Export impossible', { error: true });
+    const r = await window.bv.exportText(f.text, `prog-${new Date().toISOString().slice(0, 10)}.json`, 'json'); if (r && r.ok) toast('Fichier prêt : ouvre-le dans le ploxion Prog (Partage → Reprendre un fichier)');
+  },
+  'ploxion-import': async () => {
+    const r = await window.bv.importText(['json']); if (!r || r.canceled) return;
+    const m = await window.bv.ploxionMerge(S.data, r.text); if (!m || m.error) return toast((m && m.error) || 'Fichier non reconnu', { error: true });
+    if (!m.changed) return toast(m.resume);
+    if (!(await confirmBox(`${m.resume} Tes contacts, mails et notes ne changent pas.`, 'Reprendre'))) return;
+    const d = m.data;
+    S.data = { artists: (d.artists || []).map(fixArtist), settings: { ...DEFAULT_SETTINGS, ...d.settings, rates: { ...DEFAULT_SETTINGS.rates, ...((d.settings || {}).rates || {}) } }, proposals: d.proposals || [], timetables: d.timetables || [], ttActive: d.ttActive || '' };
+    save(); render(); toast('Repris du ploxion');
   },
   'open-data': () => window.bv.openDataFolder(),
   'enrich-one': () => startEnrich([byId(S.drawer.id)]),

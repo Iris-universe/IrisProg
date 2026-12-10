@@ -1,0 +1,12 @@
+[package]
+name = "irisprog-coeur"
+version = "0.1.0"
+edition = "2021"
+description = "Le modèle d'IrisProg sans dépendance : timetable (conflits, enchaînement), budgets, booking, fusion et fichiers. Sert à l'app et au ploxion Prog du xerboxion."
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+# crate autonome : `cargo test` se lance d'ici, sans compiler l'app
+[workspace]

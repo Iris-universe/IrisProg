@@ -17,6 +17,8 @@
     exportPdf: (html, name) => invoke('export_pdf', { html, name }),
     exportText: (text, name, ext) => invoke('export_text', { text, name, ext }),
     importText: (exts) => invoke('import_text', { exts }),
+    ploxionFile: (data) => invoke('coeur_fichier', { data }),
+    ploxionMerge: (data, text) => invoke('coeur_reprendre', { data, text }),
     lookupArtist: (q) => invoke('lookup_artist', { q }),
     aiFindArtist: (q, ctx) => invoke('ai_find_artist', { q, ctx: ctx || {} }),
     aiAvailable: () => invoke('ai_available'),
